@@ -1,6 +1,6 @@
 .{
     .name = .graph_storage,
-    .version = "0.4.31",
+    .version = "0.4.32",
     .fingerprint = 0x713d4f134b894cf5,
     .minimum_zig_version = "0.15.1",
     .dependencies = .{
@@ -15,12 +15,12 @@
             // genuine torn tail is truncated. Moves thread_pool to v0.2.11.
             // v0.1.25: truncateAfter fails closed the same way (graph-storage
             // does not call it). Same thread_pool v0.2.11.
-            .url = "git+https://gitlab.com/devnw/zig/wal.git?ref=v0.1.27#e8d1c51ea00e7788fe950e6f3251c48e8852d2bc",
-            .hash = "wal-0.1.27-EqPqpqU_CAB-RfhJaHAM2nOpRpSxl6sykpzcdKXPuKpd",
+            .url = "git+https://gitlab.com/devnw/zig/wal.git?ref=v0.1.28#3cf6cccb071df37cba1b471d82686da595c2ae8b",
+            .hash = "wal-0.1.28-EqPqpqU_CAA9ez_Wp9n7hHjyr-oYl8_g_hChyjadx--X",
         },
         .uuid = .{
-            .url = "git+https://gitlab.com/devnw/zig/uuid.git?ref=v0.1.10#5547a8a0d86c67315d292f81411f6237ee61cf5c",
-            .hash = "uuid-0.1.10-tL1iroznHACRKPV4rc3sSf8tJtvHw8VfF-Btd4F1giHh",
+            .url = "git+https://gitlab.com/devnw/zig/uuid.git?ref=v0.1.11#517b5d4558e4e4b2d21a9e60e41300fa25534258",
+            .hash = "uuid-0.1.11-tL1irtrnHADUw5wljL5_GyoQWf9B8sBeeetT_CFG0BhK",
         },
         .thread_pool = .{
             // v0.2.11: the version wal v0.1.24 pins (no diamond).
@@ -32,8 +32,8 @@
             // human-readable `ref` tag (v0.1.8) may trail the version declared
             // by the upstream build.zig.zon at that commit (otel-0.1.7); the
             // label mismatch originates upstream and is expected.
-            .url = "git+https://gitlab.com/devnw/zig/otel.git?ref=v0.1.30#dbf58bae612ef3f5f78c62c130b4c6d63f5aa297",
-            .hash = "otel-0.1.30-B0v3lrGuNQDL0D3_KAb6qK6MaYmz2QeutCp0Sg3SL1H7",
+            .url = "git+https://gitlab.com/devnw/zig/otel.git?ref=v0.1.31#f254b374b66cf2b760fd0c3c7c0def876f31b5d1",
+            .hash = "otel-0.1.31-B0v3lrGuNQCr_MAGkqWs_1wPSupK-qiuZ7lShP69mqIZ",
             .lazy = true,
         },
     },
