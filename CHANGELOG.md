@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.32] - 2026-12-14
+
+### Changed
+
+- Converge WAL v0.1.28, UUID v0.1.11 and OTel v0.1.31 dependency pins for SONNY-6477.
+
 ## [0.4.31] - 2026-11-22
 
 ### Fixed
