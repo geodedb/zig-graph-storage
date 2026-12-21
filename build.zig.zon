@@ -1,6 +1,6 @@
 .{
     .name = .graph_storage,
-    .version = "0.4.32",
+    .version = "0.4.33",
     .fingerprint = 0x713d4f134b894cf5,
     .minimum_zig_version = "0.15.1",
     .dependencies = .{
@@ -15,25 +15,25 @@
             // genuine torn tail is truncated. Moves thread_pool to v0.2.11.
             // v0.1.25: truncateAfter fails closed the same way (graph-storage
             // does not call it). Same thread_pool v0.2.11.
-            .url = "git+https://gitlab.com/devnw/zig/wal.git?ref=v0.1.28#3cf6cccb071df37cba1b471d82686da595c2ae8b",
-            .hash = "wal-0.1.28-EqPqpqU_CAA9ez_Wp9n7hHjyr-oYl8_g_hChyjadx--X",
+            .url = "git+https://gitlab.devnw.com/zig/wal.git?ref=v0.1.29#a32a1b0499487b100626757362a0d5bbadfea0fb",
+            .hash = "wal-0.1.29-EqPqpqU_CADg34oM95LZCZoofx-a4BG9gKmF-C2P0Wo9",
         },
         .uuid = .{
-            .url = "git+https://gitlab.com/devnw/zig/uuid.git?ref=v0.1.11#517b5d4558e4e4b2d21a9e60e41300fa25534258",
-            .hash = "uuid-0.1.11-tL1irtrnHADUw5wljL5_GyoQWf9B8sBeeetT_CFG0BhK",
+            .url = "git+https://gitlab.devnw.com/zig/uuid.git?ref=v0.1.12#b60c9e509c0bb9825032551ecd53523c06139f6f",
+            .hash = "uuid-0.1.12-tL1iri_oHACi7ySwpVBh8w53ajqUPGl7ERgs0jcNyflp",
         },
         .thread_pool = .{
             // v0.2.11: the version wal v0.1.24 pins (no diamond).
-            .url = "git+https://gitlab.com/devnw/zig/thread-pool.git?ref=v0.2.11#666b7ac0cc8b92d5773df5e79ea4fd421bd77e99",
-            .hash = "thread_pool-0.2.11-11B1Bk2GegC5mn18xNrkmF0lMrgrWqijO7PXmftrkuSe",
+            .url = "git+https://gitlab.devnw.com/zig/thread-pool.git?ref=v0.2.12#b748ea2d92f93a5a6d3d06a09ab68d826843dc4c",
+            .hash = "thread_pool-0.2.12-11B1BhuZegCe49NH3tHneX-Q3yo4aXD4jaUJi5c654Jt",
         },
         .otel = .{
             // The content hash + commit SHA are the authoritative pin. The
             // human-readable `ref` tag (v0.1.8) may trail the version declared
             // by the upstream build.zig.zon at that commit (otel-0.1.7); the
             // label mismatch originates upstream and is expected.
-            .url = "git+https://gitlab.com/devnw/zig/otel.git?ref=v0.1.31#f254b374b66cf2b760fd0c3c7c0def876f31b5d1",
-            .hash = "otel-0.1.31-B0v3lrGuNQCr_MAGkqWs_1wPSupK-qiuZ7lShP69mqIZ",
+            .url = "git+https://gitlab.devnw.com/zig/otel.git?ref=v0.1.32#47d10f1ab666ba93381ab62b9f6832e067cb8a63",
+            .hash = "otel-0.1.32-B0v3lrGuNQCMyrDUiZAYY-i0JQE-pwxZRsnYBwbjVIKZ",
             .lazy = true,
         },
     },
