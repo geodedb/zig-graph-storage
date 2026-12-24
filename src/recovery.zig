@@ -1095,6 +1095,108 @@ test "clean recovery: no WAL records, manifest loaded correctly" {
     try testing.expectEqual([_]u8{0xBB} ** 16, recovered.graph_uuid);
 }
 
+/// XOR one byte in the middle of a file.
+fn damageFile(path: []const u8) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    var b: [1]u8 = undefined;
+    try testing.expectEqual(@as(usize, 1), try file.readPositionalAll(io, &b, 60));
+    b[0] ^= 0x10;
+    try file.writePositionalAll(io, &b, 60);
+}
+
+test "SONNY-8470: a damaged manifest is replaced by the older one only while the log covers it" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const allocator = testing.allocator;
+    const Log = enum { whole, truncated, truncated_and_appended };
+    for ([_]Log{ .whole, .truncated, .truncated_and_appended }) |log| for ([_]bool{ true, false }) |newer_damaged| {
+        var setup = try setupTestGraph(allocator);
+        defer {
+            setup.graph_dir.deinit();
+            setup.tmp_dir.cleanup();
+        }
+        const path_a = try setup.graph_dir.manifestPath(allocator, .a);
+        defer allocator.free(path_a);
+        const path_b = try setup.graph_dir.manifestPath(allocator, .b);
+        defer allocator.free(path_b);
+        const older = Manifest{ .graph_uuid = [_]u8{0xBB} ** 16, .page_size = 4096, .counter = 1, .last_checkpoint_lsn = 2, .next_node_id = 10 };
+        var newer = older;
+        newer.counter = 2;
+        newer.last_checkpoint_lsn = 4;
+        newer.next_node_id = 20;
+        try older.writeToFile(allocator, path_a);
+        try newer.writeToFile(allocator, path_b);
+        {
+            const wal_path = try std.fmt.allocPrint(allocator, "{s}/wal", .{setup.graph_dir.path});
+            defer allocator.free(wal_path);
+            var wal_dir = try std.Io.Dir.cwd().openDir(io, wal_path, .{});
+            defer wal_dir.close(io);
+            var wal = try WalManager.init(allocator, wal_dir, [_]u8{0xBB} ** 16, 0, .{});
+            defer wal.deinit();
+            for (0..6) |i| {
+                if (i == 4) {
+                    if (log != .whole) try wal.truncate(4);
+                    if (log != .truncated_and_appended) break;
+                }
+                var rec = WalRecord{ .lsn = 0, .txn_id = 1 + i / 2, .record_type = if (i % 2 == 0) .begin_txn else .commit_txn, .file_id = 0, .page_id = 0, .payload = &.{}, .checksum = 0 };
+                _ = try wal.appendRecord(&rec);
+            }
+            try wal.sync();
+        }
+        try damageFile(if (newer_damaged) path_b else path_a);
+
+        var fm = FileManager.init(allocator, setup.graph_dir.path, 4096);
+        defer fm.deinit();
+        var pool = try BufferPool.init(allocator, 4096, 16);
+        defer pool.deinit();
+        var recovery = Recovery.init(allocator, null);
+        const got = recovery.recover(&setup.graph_dir, &pool, &fm);
+        if (newer_damaged and log != .whole) {
+            try testing.expectError(error.DataCorruption, got);
+        } else {
+            const m = try got;
+            try testing.expectEqual(@as(u64, if (newer_damaged) 10 else 20), m.next_node_id);
+            try testing.expect(m.last_checkpoint_lsn >= 4);
+        }
+    };
+}
+
+test "SONNY-8470: a manifest that could not be read is not taken for a damaged one" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const allocator = testing.allocator;
+    var setup = try setupTestGraph(allocator);
+    defer {
+        setup.graph_dir.deinit();
+        setup.tmp_dir.cleanup();
+    }
+    const path_a = try setup.graph_dir.manifestPath(allocator, .a);
+    defer allocator.free(path_a);
+    const path_b = try setup.graph_dir.manifestPath(allocator, .b);
+    defer allocator.free(path_b);
+    var m = Manifest{ .graph_uuid = [_]u8{0xBB} ** 16, .page_size = 4096, .counter = 1 };
+    try m.writeToFile(allocator, path_a);
+    m.counter = 2;
+    try m.writeToFile(allocator, path_b);
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var fa = testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        const got = Manifest.readSelected(fa.allocator(), path_a, path_b, null) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        try testing.expectEqual(@as(u64, 2), got.counter);
+        if (!fa.has_induced_failure) break;
+    }
+    try testing.expect(fail_index > 0);
+
+    // The newer one cannot be opened.
+    try std.Io.Dir.cwd().deleteFile(io, path_b);
+    try std.Io.Dir.cwd().symLink(io, "manifest.b", path_b, .{});
+    try testing.expect(std.meta.isError(Manifest.readSelected(allocator, path_a, path_b, null)));
+}
+
 test "GAP-0032: recovery rejects manifests whose graph UUID mismatches the graph directory" {
     const allocator = testing.allocator;
     var setup = try setupTestGraph(allocator);

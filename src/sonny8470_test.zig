@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2025 CodePros
 
-//! SONNY-8470: what the encoders write is what the decoders read.
+//! SONNY-8470: what the encoders write is what the decoders read, and what a
+//! caller learns about a commit whose log sync failed.
 
 const std = @import("std");
 const testing = std.testing;
 const enc = @import("ordered_encoding.zig");
 const Manifest = @import("manifest.zig").Manifest;
 const wal_record = @import("wal_record.zig");
+const GraphEngine = @import("engine.zig").GraphEngine;
+const NodeRec = @import("node.zig").NodeRec;
+const test_support = @import("testing_support.zig");
 
 const ints = [_]i64{ std.math.minInt(i64), std.math.minInt(i64) + 1, -1, 0, 1, std.math.maxInt(i64) - 1, std.math.maxInt(i64) };
 
@@ -100,5 +104,53 @@ test "SONNY-8470: manifests and log records round-trip" {
         defer got.record.deinit(a);
         rec.checksum = got.record.computeChecksum();
         try testing.expectEqualDeep(rec, got.record);
+    }
+}
+
+test "SONNY-8470: a commit whose log sync failed has an unknown outcome, and nothing after it succeeds" {
+    const uuid = [_]u8{0x84} ** 16;
+    const rec = NodeRec{ .out_head = 0, .in_head = 0, .prop_head = 0, .label_head = 0, .label_count = 0, .flags = 0, ._pad = .{ 0, 0, 0, 0 }, .txn_stamp = 1 };
+    for ([_]bool{ true, false }) |auto_commit| {
+        var td = try test_support.TestDataDir.init(testing.allocator);
+        defer td.deinit();
+        var first: u64 = 0;
+        {
+            const engine = try GraphEngine.create(testing.allocator, td.path, uuid, test_support.testConfig());
+            var open = true;
+            defer if (open) engine.close() catch {};
+            first = try engine.allocNode();
+            try engine.putNode(first, rec);
+
+            const id = try engine.allocNode();
+            if (auto_commit) {
+                engine.wal.test_fail_sync = true;
+                try testing.expectError(error.CommitOutcomeUnknown, engine.putNode(id, rec));
+            } else {
+                const txn = try engine.beginTxn();
+                try engine.putNodeTxn(id, rec, txn);
+                engine.wal.test_fail_sync = true;
+                try testing.expectError(error.CommitOutcomeUnknown, engine.commitTxn(txn));
+                try testing.expect(std.meta.isError(engine.abortTxn(txn)));
+            }
+            // The kernel reports the lost write once.
+            engine.wal.test_fail_sync = false;
+            try testing.expect((try engine.getNode(first)) != null);
+            try testing.expect((try engine.getNode(id)) == null);
+            try testing.expect(std.meta.isError(engine.putNode(id, rec)));
+            try testing.expect(std.meta.isError(engine.beginTxn()));
+            try testing.expect(std.meta.isError(engine.checkpoint()));
+            try testing.expect(std.meta.isError(engine.checkpointLight()));
+            open = false;
+            try testing.expect(std.meta.isError(engine.close()));
+        }
+        const engine = try GraphEngine.open(testing.allocator, td.path, uuid, test_support.testConfig());
+        var open = true;
+        defer if (open) engine.close() catch {};
+        try testing.expect((try engine.getNode(first)) != null);
+        const id = try engine.allocNode();
+        try engine.putNode(id, rec);
+        try engine.checkpoint();
+        open = false;
+        try engine.close();
     }
 }

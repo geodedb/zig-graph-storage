@@ -533,6 +533,53 @@ test "SONNY-8470: after a failed log sync no later one reports success" {
     try testing.expect(std.meta.isError(env.wal.sync()));
 }
 
+test "SONNY-8470: a log that must be reopened refuses every call and leaves other files alone" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    // Truncated: the log was replaced before its handle was lost.
+    for ([_]bool{ true, false }) |truncated| {
+        var env = try TestEnv.init();
+        env.fixup();
+        defer env.deinit();
+        var rec = WalRecord{ .lsn = 0, .txn_id = 1, .record_type = .page_update, .file_id = 0, .page_id = 0, .payload = "data", .checksum = 0 };
+        _ = try env.wal.appendRecord(&rec);
+        try env.wal.sync();
+        if (truncated) try env.wal.inner.compact(env.wal.inner.currentLsn());
+        const stale = env.wal.inner.file.handle;
+        env.wal.inner.file.close(io);
+        env.wal.inner.poisoned = true;
+
+        // Another file gets the number of the closed handle.
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const other = try tmp.dir.createFile(io, "other", .{});
+        defer other.close(io);
+        try testing.expectEqual(stale, other.handle);
+        try other.writeStreamingAll(io, "abc");
+        try testing.expect(std.meta.isError(env.wal.appendRecord(&rec)));
+        try other.writeStreamingAll(io, "def");
+        const got = try tmp.dir.readFileAlloc(io, "other", testing.allocator, .limited(64));
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings("abcdef", got);
+
+        try testing.expectError(error.WalSyncFailed, env.wal.sync());
+        var cp = Checkpointer.init(testing.allocator, &env.buffer_pool, &env.wal, &env.manifest, &env.file_manager, &env.graph_dir);
+        try testing.expect(std.meta.isError(cp.doCheckpoint()));
+    }
+}
+
+test "SONNY-8470: a failed truncation that lost the log's handle refuses later records" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var env = try TestEnv.init();
+    env.fixup();
+    defer env.deinit();
+    var rec = WalRecord{ .lsn = 0, .txn_id = 1, .record_type = .page_update, .file_id = 0, .page_id = 0, .payload = "data", .checksum = 0 };
+    _ = try env.wal.appendRecord(&rec);
+    env.wal.inner.file.close(io);
+    env.wal.inner.poisoned = true;
+    try testing.expectError(error.WalPoisoned, env.wal.truncate(1));
+    try testing.expectError(error.WalSyncFailed, env.wal.appendRecord(&rec));
+}
+
 test "SONNY-8470: records appended after one that did not fit are read back" {
     var env = try TestEnv.init();
     env.fixup();
