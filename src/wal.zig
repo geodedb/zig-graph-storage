@@ -85,6 +85,8 @@ pub const WalManager = struct {
     /// `WalEncryptionMismatch`). The log keeps its records and stays usable;
     /// the next open reports the damage.
     compactions_refused: u64 = 0,
+    /// TEST-ONLY: every log sync fails. `void` outside test builds.
+    test_fail_sync: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
     const Span = struct { off: usize, len: usize };
 
@@ -321,6 +323,7 @@ pub const WalManager = struct {
 
     /// Sync the WAL to disk (fsync).
     pub fn sync(self: *WalManager) !void {
+        if (builtin.is_test and self.test_fail_sync) return error.InputOutput;
         try self.inner.sync();
     }
 

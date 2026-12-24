@@ -592,6 +592,23 @@ test "loadFromFile rejects bad CRC with no partial state" {
     try std.testing.expectEqual(@as(u32, 0), dict.count());
 }
 
+fn loadDict8470(allocator: Allocator, path: []const u8) !void {
+    var d = LabelDictionary.init(allocator);
+    defer d.deinit();
+    try d.loadFromFile(path);
+    try std.testing.expectEqual(@as(?u32, 1), d.getId("b"));
+}
+
+test "SONNY-8470: loading the dictionary frees each name once when it runs out of memory" {
+    const path = ".test_label_dict_8470";
+    defer std.Io.Dir.cwd().deleteFile(std.Io.Threaded.global_single_threaded.io(), path) catch {};
+    var d = LabelDictionary.init(std.testing.allocator);
+    defer d.deinit();
+    for ([_][]const u8{ "a", "b", "c" }, 0..) |name, id| _ = try d.assignId(name, @intCast(id));
+    try d.saveToFile(path);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, loadDict8470, .{path});
+}
+
 test {
     std.testing.refAllDecls(@This());
 }

@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2025 CodePros
 
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("types.zig");
 const pager_mod = @import("pager.zig");
 const page_mod = @import("page.zig");
@@ -41,6 +42,8 @@ pub const FileManager = struct {
     encryption_key: ?[32]u8 = null, // TDE key for page encryption
     files: [FILE_COUNT]?std.Io.File, // indexed by @intFromEnum(FileId)
     pagers: [FILE_COUNT]?Pager, // one Pager per open file
+    /// TEST-ONLY: every store sync fails. `void` outside test builds.
+    test_fail_sync: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
     pub fn init(allocator: Allocator, graph_dir: []const u8, page_size: u32) FileManager {
         return .{
@@ -161,7 +164,7 @@ pub const FileManager = struct {
     pub fn syncAll(self: *FileManager) !void {
         for (&self.pagers) |*maybe_pager| {
             if (maybe_pager.*) |*p| {
-                try p.sync();
+                try self.syncPager(p);
             }
         }
     }
@@ -181,9 +184,14 @@ pub const FileManager = struct {
         for (&self.pagers, 0..) |*maybe_pager, idx| {
             if (!dirty[idx]) continue;
             if (maybe_pager.*) |*p| {
-                try p.sync();
+                try self.syncPager(p);
             }
         }
+    }
+
+    fn syncPager(self: *FileManager, p: *const Pager) !void {
+        if (builtin.is_test and self.test_fail_sync) return error.InputOutput;
+        try p.sync();
     }
 };
 
@@ -449,7 +457,6 @@ test "SEC-0045: deinit zeroes all per-pager encryption key copies" {
 }
 
 test "created files have mode 0o600" {
-    const builtin = @import("builtin");
     if (builtin.os.tag == .windows) return error.SkipZigTest;
 
     var tmp = testing.tmpDir(.{});

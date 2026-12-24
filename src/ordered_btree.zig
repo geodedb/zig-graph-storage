@@ -554,6 +554,47 @@ test "cursor seek/next/prev across a single split boundary" {
     try testing.expectEqual(OrderedBTree.ORDER * 3, seen);
 }
 
+test "SONNY-8470: insert keeps the tree whole when it runs out of memory" {
+    // Every allocation of every insert fails once; the insert is then redone.
+    var fa = testing.FailingAllocator.init(testing.allocator, .{});
+    var tree = OrderedBTree.init(fa.allocator());
+    defer tree.deinit();
+    const n: u32 = 6000; // deep enough to split internal nodes
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        var key: [4]u8 = undefined;
+        std.mem.writeInt(u32, &key, i *% 2654435761, .big);
+        var fail_at: usize = 0;
+        while (true) : (fail_at += 1) {
+            fa.fail_index = fa.alloc_index + fail_at;
+            const res = tree.insert(&key, i);
+            fa.fail_index = std.math.maxInt(usize);
+            if (res) |_| break else |_| {
+                try testing.expectEqual(@as(usize, i), tree.len());
+                try testing.expect(tree.search(&key) == null);
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, n), tree.len());
+    var c = tree.cursor();
+    c.seek("");
+    var last: u32 = 0;
+    var seen: usize = 0;
+    while (c.next()) |e| : (seen += 1) {
+        const k = std.mem.readInt(u32, e.key[0..4], .big);
+        try testing.expect(seen == 0 or k > last);
+        last = k;
+        try testing.expectEqual(k, @as(u32, @intCast(e.node_id)) *% 2654435761);
+    }
+    try testing.expectEqual(@as(usize, n), seen);
+    i = 0;
+    while (i < n) : (i += 1) {
+        var key: [4]u8 = undefined;
+        std.mem.writeInt(u32, &key, i *% 2654435761, .big);
+        try testing.expectEqual(@as(?u64, i), tree.search(&key));
+    }
+}
+
 test {
     std.testing.refAllDecls(@This());
 }

@@ -500,6 +500,67 @@ test "PERF-0057: a flush after checkpoint flags the modified file for the next s
     for (after) |d| try testing.expect(!d);
 }
 
+test "SONNY-8470: after a failed store sync no checkpoint drops the log" {
+    var env = try TestEnv.init();
+    env.fixup();
+    defer env.deinit();
+    var rec = WalRecord{ .lsn = 0, .txn_id = 1, .record_type = .page_update, .file_id = 0, .page_id = 0, .payload = "data", .checksum = 0 };
+    _ = try env.wal.appendRecord(&rec);
+    try env.wal.sync();
+    const f = try env.buffer_pool.pinNew(.nodes, 0);
+    const header = page_mod.initHeader(0, .node_data, 4096);
+    @memcpy(f.dataSlice()[0..page_mod.PAGE_HEADER_SIZE], page_mod.headerToBytes(&header));
+    env.buffer_pool.unpin(env.buffer_pool.frameIndex(f), true);
+
+    var cp = Checkpointer.init(testing.allocator, &env.buffer_pool, &env.wal, &env.manifest, &env.file_manager, &env.graph_dir);
+    env.file_manager.test_fail_sync = true;
+    try testing.expectError(error.InputOutput, cp.doCheckpoint());
+    // The kernel reports a lost write once; the next sync succeeds.
+    env.file_manager.test_fail_sync = false;
+    try testing.expect(std.meta.isError(cp.doCheckpoint()));
+    try testing.expectEqual(@as(u64, 1), (try env.wal.contents(testing.allocator)).records);
+}
+
+test "SONNY-8470: after a failed log sync no later one reports success" {
+    var env = try TestEnv.init();
+    env.fixup();
+    defer env.deinit();
+    var rec = WalRecord{ .lsn = 0, .txn_id = 1, .record_type = .page_update, .file_id = 0, .page_id = 0, .payload = "data", .checksum = 0 };
+    _ = try env.wal.appendRecord(&rec);
+    env.wal.test_fail_sync = true;
+    try testing.expectError(error.InputOutput, env.wal.sync());
+    env.wal.test_fail_sync = false;
+    try testing.expect(std.meta.isError(env.wal.sync()));
+}
+
+test "SONNY-8470: records appended after one that did not fit are read back" {
+    var env = try TestEnv.init();
+    env.fixup();
+    defer env.deinit();
+    const old = try std.posix.getrlimit(.FSIZE);
+    const ign = std.posix.Sigaction{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var old_act: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.XFSZ, &ign, &old_act);
+    defer std.posix.sigaction(.XFSZ, &old_act, null);
+
+    const big = [_]u8{'x'} ** 9000;
+    for ([_][]const u8{ "first", &big, "last" }) |payload| {
+        var rec = WalRecord{ .lsn = 0, .txn_id = 1, .record_type = .page_update, .file_id = 0, .page_id = 0, .payload = payload, .checksum = 0 };
+        if (payload.len == big.len) {
+            try std.posix.setrlimit(.FSIZE, .{ .cur = 4096, .max = old.max });
+            const res = env.wal.appendRecord(&rec);
+            try std.posix.setrlimit(.FSIZE, old);
+            try testing.expect(std.meta.isError(res));
+        } else _ = try env.wal.appendRecord(&rec);
+    }
+    try env.wal.sync();
+    const recs = try env.wal.readFrom(0, testing.allocator);
+    defer testing.allocator.free(recs);
+    defer for (recs) |*r| r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), recs.len);
+    try testing.expectEqualStrings("last", recs[1].payload);
+}
+
 test {
     std.testing.refAllDecls(@This());
 }

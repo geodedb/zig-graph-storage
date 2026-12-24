@@ -2057,6 +2057,61 @@ test "SEC-0038: content changing between auth and extract is caught, no poisoned
     }
 }
 
+fn restore8470(allocator: Allocator, base: []const u8, archive: []const u8, uuid: [16]u8) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var buf: [4096]u8 = undefined;
+    const target = try std.fmt.bufPrint(&buf, "{s}/restored", .{base});
+    std.Io.Dir.cwd().deleteTree(io, target) catch {};
+    var b = Backup.initWithKey(allocator, @splat(7));
+    defer b.deinit();
+    b.setExpectedGraphUuid(uuid);
+    try b.restoreBackup(archive, target);
+}
+
+test "SONNY-8470: a restore that fails frees each name once" {
+    const allocator = testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var env = try createTestGraphDir(allocator);
+    defer env.tmp_dir.cleanup();
+    defer env.graph_dir.deinit();
+    const node_path = try std.fmt.allocPrint(allocator, "{s}/nodes.store", .{env.graph_dir.path});
+    defer allocator.free(node_path);
+    const data = try allocator.alloc(u8, 300_000);
+    defer allocator.free(data);
+    @memset(data, 7);
+    try writeTestFile(node_path, data);
+
+    const base = try env.tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const archive = try std.fmt.allocPrint(allocator, "{s}/a.bak", .{base});
+    defer allocator.free(archive);
+    var b = Backup.initWithKey(allocator, @splat(7));
+    defer b.deinit();
+    _ = try b.createBackup(&env.graph_dir, archive);
+
+    try testing.checkAllAllocationFailures(allocator, restore8470, .{ base, archive, env.graph_dir.graph_uuid });
+
+    // A file that cannot be written in full.
+    const old = try std.posix.getrlimit(.FSIZE);
+    const ign = std.posix.Sigaction{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var old_act: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.XFSZ, &ign, &old_act);
+    defer std.posix.sigaction(.XFSZ, &old_act, null);
+    try std.posix.setrlimit(.FSIZE, .{ .cur = 100_000, .max = old.max });
+    const res = restore8470(allocator, base, archive, env.graph_dir.graph_uuid);
+    try std.posix.setrlimit(.FSIZE, old);
+    try testing.expect(std.meta.isError(res));
+}
+
+test "SONNY-8470: a file shorter than its size says is an error" {
+    // /proc files say 0 bytes; a sysfs file says a page and holds less.
+    var b = Backup.init(testing.allocator);
+    defer b.deinit();
+    const path = "/sys/kernel/mm/transparent_hugepage/enabled";
+    std.Io.Dir.cwd().access(std.Io.Threaded.global_single_threaded.io(), path, .{}) catch return error.SkipZigTest;
+    try testing.expectError(error.InvalidData, b.readFileAlloc(path));
+}
+
 test {
     std.testing.refAllDecls(@This());
 }

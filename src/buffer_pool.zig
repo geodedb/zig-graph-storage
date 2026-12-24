@@ -2972,3 +2972,23 @@ test "SONNY-6632: flushAll waits for a write another flush has in flight" {
     if (!probe.durable_on_return) std.debug.print("SONNY-6632: flushAll returned while page 0's write was still in flight (the disk held the old image)\n", .{});
     try testing.expect(probe.durable_on_return);
 }
+
+fn shutdown8470(pool: *tp.ThreadPool) void {
+    pool.shutdown(.cancel_pending, null) catch {};
+}
+
+test "SONNY-8470: a page whose write the thread pool cancelled stays dirty" {
+    var h: HeldFlush6632 = undefined;
+    try h.start(".test_bp_8470_cancelled");
+    defer h.deinit();
+
+    // The flush waits for its chunk, which is queued behind the gate; the
+    // pool is shut down and drops it.
+    const stopper = try std.Thread.spawn(.{}, shutdown8470, .{h.thread_pool});
+    try bpio().sleep(.fromMilliseconds(100), .awake);
+    h.release();
+    stopper.join();
+    if (try diskBodyIs6605(&h.p, 0, 0x22)) return error.SkipZigTest; // it ran
+    try testing.expect(h.flush_err != null);
+    try testing.expect(h.pool.pageNewerThanDisk(.nodes, 0));
+}
