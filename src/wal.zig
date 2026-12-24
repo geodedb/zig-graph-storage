@@ -89,6 +89,9 @@ pub const WalManager = struct {
     /// may be missing in the middle of the log, so later ones cannot be
     /// acknowledged. Until the store is reopened (SONNY-8470).
     failed: bool = false,
+    /// The log file's name is durable: not yet after opening it (it may be
+    /// new) and after a compaction replaced it (SONNY-8470).
+    dir_synced: bool = false,
     /// TEST-ONLY: every log sync fails. `void` outside test builds.
     test_fail_sync: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
@@ -333,6 +336,11 @@ pub const WalManager = struct {
     /// but writes on where that ended, which would leave a hole that makes
     /// the log unreadable (SONNY-8470).
     fn restoreAppendPosition(self: *WalManager) void {
+        // Its handle is closed; the number may belong to another file by now.
+        if (self.inner.poisoned) {
+            self.failed = true;
+            return;
+        }
         const io = std.Io.Threaded.global_single_threaded.io();
         io.vtable.fileSeekTo(io.userdata, self.inner.file, self.inner.file_end) catch {
             self.failed = true;
@@ -345,6 +353,18 @@ pub const WalManager = struct {
         errdefer self.failed = true;
         if (builtin.is_test and self.test_fail_sync) return error.InputOutput;
         try self.inner.sync();
+        if (!self.dir_synced) {
+            try syncDir(self.inner.dir);
+            self.dir_synced = true;
+        }
+    }
+
+    fn syncDir(dir: std.Io.Dir) !void {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        // `.iterate = true`: a real O_RDONLY|O_DIRECTORY fd (O_PATH cannot fsync).
+        var d = try dir.openDir(io, ".", .{ .iterate = true });
+        defer d.close(io);
+        try (std.Io.File{ .handle = d.handle, .flags = .{ .nonblocking = false } }).sync(io);
     }
 
     /// TEST-ONLY: append already-serialized record bytes verbatim, bypassing
@@ -463,6 +483,20 @@ pub const WalManager = struct {
         }
     }
 
+    /// Whether records after `frontier` were truncated from the log. The
+    /// inner log numbers its records without gaps and keeps its last number
+    /// when a truncation empties it (SONNY-8470).
+    pub fn truncatedPast(self: *WalManager, frontier: u64) !bool {
+        var iter = try self.inner.iterator(0);
+        defer iter.deinit();
+        if (try iter.next()) |first| {
+            var entry = first;
+            defer entry.deinit();
+            return entry.lsn > frontier +| 1;
+        }
+        return self.inner.currentLsn() > frontier;
+    }
+
     /// What the whole log holds, for recovery's truncation decision
     /// (SONNY-6599).
     pub const Contents = struct {
@@ -505,14 +539,20 @@ pub const WalManager = struct {
     /// record up to `up_to_lsn` is already in the pages and the manifest,
     /// the log keeps them (recovery skips them), and later appends work. The
     /// refusal is counted (`compactions_refused`) and logged; the next open
-    /// reports the damage. Any other error is returned.
+    /// reports the damage. Any other error is returned. With
+    /// `error.WalPoisoned` the log was truncated, but nothing more can be
+    /// written to it until the store is reopened (`failed`, SONNY-8470).
     pub fn truncate(self: *WalManager, up_to_lsn: u64) !void {
+        self.dir_synced = false;
         self.inner.compact(up_to_lsn) catch |err| switch (err) {
             error.WalCorrupted, error.WalAuthFailed, error.WalEncryptionMismatch => {
                 self.compactions_refused += 1;
                 std.log.warn("graph-storage: WAL compaction up to LSN {d} refused ({s}); the WAL keeps its records and stays usable, the next open reports the damage (SONNY-6622)", .{ up_to_lsn, @errorName(err) });
             },
-            else => return err,
+            else => {
+                if (self.inner.poisoned) self.failed = true;
+                return err;
+            },
         };
     }
 

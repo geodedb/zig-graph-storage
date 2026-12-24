@@ -309,7 +309,11 @@ pub fn abort(engine: *GraphEngine, txn: u64) !void {
     // page has one open writer (`GraphEngine.claimPage`). Logging the
     // inverses instead would image pages the other transaction may also
     // have bytes on, and be refused.
-    if ((j.conflict or j.overlapped) and j.not_undoable == null) {
+    //
+    // Likewise when the log takes no more records (SONNY-8470): readers get
+    // the state before the transaction, and the error below says that the
+    // store must be reopened.
+    if ((j.conflict or j.overlapped or engine.wal.failed) and j.not_undoable == null) {
         engine.undo_applying = true;
         engine.undo_no_log = true;
         defer {

@@ -580,6 +580,20 @@ test "SONNY-8470: a failed truncation that lost the log's handle refuses later r
     try testing.expectError(error.WalSyncFailed, env.wal.appendRecord(&rec));
 }
 
+test "SONNY-8470: the log's name is made durable with the first sync after it is new" {
+    var env = try TestEnv.init();
+    env.fixup();
+    defer env.deinit();
+    for (0..2) |_| {
+        var rec = WalRecord{ .lsn = 0, .txn_id = 1, .record_type = .page_update, .file_id = 0, .page_id = 0, .payload = "data", .checksum = 0 };
+        const lsn = try env.wal.appendRecord(&rec);
+        try testing.expect(!env.wal.dir_synced);
+        try env.wal.sync();
+        try testing.expect(env.wal.dir_synced);
+        try env.wal.truncate(lsn);
+    }
+}
+
 test "SONNY-8470: records appended after one that did not fit are read back" {
     var env = try TestEnv.init();
     env.fixup();

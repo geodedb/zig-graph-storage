@@ -270,7 +270,8 @@ pub const Recovery = struct {
         // SEC-0043: under TDE (key configured) the manifest is HMAC-authenticated.
         // A forged manifest (e.g. rolled-back last_checkpoint_lsn) is rejected here.
         // SONNY-6616: a store written under another key is EncryptionKeyMismatch.
-        var m = try Manifest.readSelected(self.allocator, path_a, path_b, self.encryption_key);
+        const slots = try Manifest.readSlots(self.allocator, path_a, path_b, self.encryption_key);
+        var m = slots.manifest;
         if (!std.mem.eql(u8, &m.graph_uuid, &graph_dir.graph_uuid)) {
             return error.UuidMismatch;
         }
@@ -353,6 +354,14 @@ pub const Recovery = struct {
             .{ .encryption_key = self.encryption_key },
         );
         defer wal.deinit();
+
+        // The damaged slot was the newer one, and its checkpoint truncated
+        // records this one needs: its counters and ids are behind the pages
+        // (SONNY-8470).
+        if (slots.damaged and try wal.truncatedPast(m.last_checkpoint_lsn)) {
+            std.log.warn("graph-storage: the newest manifest of {s} is damaged, and the log no longer holds what follows checkpoint LSN {d} of the other one; refusing to open the older state", .{ graph_dir.path, m.last_checkpoint_lsn });
+            return error.DataCorruption;
+        }
 
         const start_lsn = if (m.last_checkpoint_lsn > 0) m.last_checkpoint_lsn + 1 else 1;
         var saw_records = false;

@@ -332,6 +332,35 @@ If WAL records fail decode or checksum validation, open now fails closed and
 `Recovery.last_failure` identifies the offending `wal/graph.wal` LSN and
 failure kind.
 
+### When the store refuses to go on
+
+After a failed sync the kernel may have dropped the data, and a later sync
+can succeed without it. The engine therefore stops writing until the store is
+opened again; reads keep working.
+
+| Error | Meaning | What to do |
+|---|---|---|
+| `CommitOutcomeUnknown` (commit, auto-commit calls) | The commit record was written, its sync failed | Reopen, then read whether the transaction is there. Do not report it as committed or as rolled back before |
+| `WalSyncFailed` | An earlier log write or sync failed; this call wrote nothing | Check the disk, close (it returns an error too), reopen |
+| `WalPoisoned` (checkpoint) | The checkpoint is complete, but the log must be opened again | Reopen |
+| `StoreSyncFailed` | A store file could not be synced; the log keeps every record since the last checkpoint | Check the disk, close, reopen: recovery writes the pages again |
+| `WalCorrupted` (open) | A damaged log record with valid ones after it; the log was not changed. An ordinary power loss while a group of records was being written can cause it too: the disk may have kept a later record and lost an earlier one | See below |
+| `DataCorruption` (open, with a warning about the newest manifest) | The newest manifest is damaged and the log no longer covers the older one | See below |
+
+The engine has no switch that opens a store past `WalCorrupted` or a damaged
+newest manifest: it would drop committed transactions or reuse ids. Copy the
+store directory away, then restore the latest backup into a new directory
+([Restoring from backup](#restoring-from-backup)) and repeat the writes made
+since.
+
+Without a backup, the log of a store refused with `WalCorrupted` can be
+salvaged: on a copy, open `wal/graph.wal` once with the wal library,
+`salvage_corrupt_records` set and the store's key if it has one. That cuts the
+log at the damage and drops every record after it, committed transactions
+included, unless the cause was a power loss during the last write. It needs a
+valid record before the damaged one; otherwise only a backup helps. Then run
+the integrity check before using the copy.
+
 ### Pages a consumer must image
 
 The derived indexes (label, property chain, edge, edge existence) are

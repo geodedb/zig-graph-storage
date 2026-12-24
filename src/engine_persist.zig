@@ -683,6 +683,9 @@ pub fn checkpointLight(engine: *GraphEngine) anyerror!void {
 /// flags are PRESERVED so a later full checkpoint (e.g. clean shutdown) still
 /// persists them.
 pub fn checkpointEx(engine: *GraphEngine, save_derived: bool) anyerror!void {
+    // Its transactions cannot end any more, so this would be deferred for
+    // good while reporting success (SONNY-8470).
+    if (engine.wal.failed) return error.WalSyncFailed;
     // SONNY-6648: a checkpoint writes every dirty page and moves the recovery
     // frontier past the open transaction's records; recovery has no undo, so
     // its bytes would stay if it never commits. Defer: nothing is lost (the

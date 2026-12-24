@@ -203,6 +203,11 @@ pub const TxnManager = struct {
     ///     next durability barrier (checkpoint / clean close); commits since
     ///     the last barrier may be lost on an unclean shutdown. See
     ///     `config.SyncMode.deferred`.
+    ///
+    /// `error.CommitOutcomeUnknown`: the COMMIT record was written, but its
+    /// sync failed. The next open finds the transaction committed or not at
+    /// all; until then the log takes nothing more (SONNY-8470). After any
+    /// other error it is not committed.
     pub fn commit(self: *TxnManager, txn_id: u64) !void {
         const state = self.active_txns.get(txn_id) orelse return error.TxnNotFound;
         if (state == .committed) return error.TxnAlreadyCommitted;
@@ -232,7 +237,10 @@ pub const TxnManager = struct {
         };
         _ = try self.wal.appendRecord(&rec);
         switch (self.sync_mode) {
-            .sync_each_commit => try self.wal.sync(),
+            .sync_each_commit => self.wal.sync() catch |err| {
+                std.log.warn("graph-storage: syncing the commit of transaction {d} failed ({s}); its outcome is known after the store is reopened (SONNY-8470)", .{ txn_id, @errorName(err) });
+                return error.CommitOutcomeUnknown;
+            },
             .deferred => {},
         }
 

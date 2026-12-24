@@ -463,7 +463,7 @@ pub const Manifest = struct {
     }
 
     /// SONNY-6616: read slots A and B under `key` and pick the newer one, as
-    /// recovery does. A slot that cannot be read is skipped. When neither
+    /// recovery does. A damaged slot is skipped (see `readSlots`). When neither
     /// slot can be used and at least one failed its HMAC
     /// (`error.ManifestAuthFailed`: written under another key, or without
     /// one, or modified), the result is `error.EncryptionKeyMismatch`
@@ -471,19 +471,38 @@ pub const Manifest = struct {
     /// Only `key != null` can produce it: without a key the HMAC is not
     /// checked.
     pub fn readSelected(allocator: Allocator, path_a: []const u8, path_b: []const u8, key: ?[32]u8) !Manifest {
+        return (try readSlots(allocator, path_a, path_b, key)).manifest;
+    }
+
+    pub const Slots = struct {
+        manifest: Manifest,
+        /// The other slot is damaged. It may have been the newer one: the
+        /// caller checks that the log still covers `manifest` (SONNY-8470).
+        damaged: bool,
+    };
+
+    /// `readSelected`, saying whether a slot was skipped. Only what a file
+    /// holds is damage. Out of memory or an I/O error says nothing about the
+    /// slot, which may be the newer one, and is returned (SONNY-8470).
+    pub fn readSlots(allocator: Allocator, path_a: []const u8, path_b: []const u8, key: ?[32]u8) !Slots {
         var auth_failed = false;
-        const a = readFromFileWithKey(allocator, path_a, key) catch |err| blk: {
-            if (err == error.ManifestAuthFailed) auth_failed = true;
-            break :blk null;
-        };
-        const b = readFromFileWithKey(allocator, path_b, key) catch |err| blk: {
-            if (err == error.ManifestAuthFailed) auth_failed = true;
-            break :blk null;
-        };
-        return selectManifest(a, b) catch |err| {
+        var damaged = false;
+        var slots: [2]?Manifest = .{ null, null };
+        for (&slots, [_][]const u8{ path_a, path_b }) |*slot, path| {
+            slot.* = readFromFileWithKey(allocator, path, key) catch |err| switch (err) {
+                error.InvalidData, error.InvalidMagic, error.ChecksumMismatch, error.ManifestAuthFailed, error.FileTooLarge, error.UnexpectedEndOfFile => blk: {
+                    if (err == error.ManifestAuthFailed) auth_failed = true;
+                    damaged = true;
+                    break :blk null;
+                },
+                else => return err,
+            };
+        }
+        const m = selectManifest(slots[0], slots[1]) catch |err| {
             if (err == error.NoManifest and auth_failed) return error.EncryptionKeyMismatch;
             return err;
         };
+        return .{ .manifest = m, .damaged = damaged };
     }
 
     /// Pick the manifest with the higher counter.
