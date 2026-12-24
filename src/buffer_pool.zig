@@ -1262,7 +1262,9 @@ pub const BufferPool = struct {
                     .page_id = frame.page_id,
                     .frame_idx = @intCast(fi),
                     .data_offset = 0, // assigned per wave
-                    .err = null,
+                    // Until its chunk has run: a pool being shut down drops
+                    // queued tasks but still completes the wait group.
+                    .err = error.PageNotWritten,
                 };
                 idx += 1;
             }
@@ -1847,9 +1849,7 @@ pub const BufferPool = struct {
         const c: *FlushChunkCtx = @ptrCast(@alignCast(ctx_ptr));
         for (c.items) |*item| {
             const data = c.data_buf[item.data_offset..][0..c.page_size];
-            item.pager.writePage(item.page_id, data) catch |e| {
-                item.err = e;
-            };
+            item.err = if (item.pager.writePage(item.page_id, data)) |_| null else |e| e;
         }
     }
 };

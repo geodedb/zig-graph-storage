@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Memory ownership and durability on error paths of the checkpoint, the log, the parallel flush, backup, restore and the indexes (SONNY-8470).
+
 ## [0.4.33] - 2026-12-21
 
 ### Changed

@@ -85,6 +85,10 @@ pub const WalManager = struct {
     /// `WalEncryptionMismatch`). The log keeps its records and stays usable;
     /// the next open reports the damage.
     compactions_refused: u64 = 0,
+    /// A log sync failed, or the write position could not be restored: records
+    /// may be missing in the middle of the log, so later ones cannot be
+    /// acknowledged. Until the store is reopened (SONNY-8470).
+    failed: bool = false,
     /// TEST-ONLY: every log sync fails. `void` outside test builds.
     test_fail_sync: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
@@ -196,6 +200,8 @@ pub const WalManager = struct {
         record.lsn = self.current_lsn;
 
         const needed = record.serializedSize();
+        if (self.failed) return error.WalSyncFailed;
+        errdefer self.restoreAppendPosition();
 
         // GAP-0900: when a batch is open for THIS record's txn, serialize
         // into an owned buffer and collect it instead of issuing a syscall.
@@ -261,6 +267,8 @@ pub const WalManager = struct {
         defer self.closeBatch();
         const n_records = self.batch_spans.items.len;
         if (n_records == 0) return;
+        if (self.failed) return error.WalSyncFailed;
+        errdefer self.restoreAppendPosition();
 
         const base = self.batch_arena.items;
 
@@ -321,8 +329,20 @@ pub const WalManager = struct {
         self.batch_txn_id = 0;
     }
 
+    /// After a failed append: the inner log cut a partial write off the file
+    /// but writes on where that ended, which would leave a hole that makes
+    /// the log unreadable (SONNY-8470).
+    fn restoreAppendPosition(self: *WalManager) void {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        io.vtable.fileSeekTo(io.userdata, self.inner.file, self.inner.file_end) catch {
+            self.failed = true;
+        };
+    }
+
     /// Sync the WAL to disk (fsync).
     pub fn sync(self: *WalManager) !void {
+        if (self.failed) return error.WalSyncFailed;
+        errdefer self.failed = true;
         if (builtin.is_test and self.test_fail_sync) return error.InputOutput;
         try self.inner.sync();
     }

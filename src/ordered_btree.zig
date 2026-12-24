@@ -145,24 +145,31 @@ pub const OrderedBTree = struct {
         if (self.root == null) {
             const leaf = try Node.initLeaf(self.allocator);
             errdefer leaf.deinit(self.allocator);
-            const owned = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned);
-            try leaf.keys.append(self.allocator, owned);
             try leaf.values.?.append(self.allocator, node_id);
+            try leaf.keys.ensureUnusedCapacity(self.allocator, 1);
+            leaf.keys.appendAssumeCapacity(try self.allocator.dupe(u8, key));
             self.root = leaf;
             self.count = 1;
             return;
         }
 
+        // A full root may split: its new parent is allocated first, because a
+        // split that has happened cannot be dropped (SONNY-8470).
+        var new_root: ?*Node = null;
+        defer if (new_root) |n| n.deinit(self.allocator);
+        if (self.root.?.keys.items.len >= ORDER) {
+            new_root = try Node.initInternal(self.allocator);
+            try new_root.?.keys.ensureUnusedCapacity(self.allocator, 1);
+            try new_root.?.children.?.ensureUnusedCapacity(self.allocator, 2);
+        }
         const result = try self.insertInto(self.root.?, key, node_id);
         if (result.split) |split| {
-            const new_root = try Node.initInternal(self.allocator);
-            // On OOM here the median copy would leak; append children first is
-            // not possible without the key, so dup the separator into the root.
-            try new_root.keys.append(self.allocator, split.median);
-            try new_root.children.?.append(self.allocator, self.root.?);
-            try new_root.children.?.append(self.allocator, split.right);
-            self.root = new_root;
+            const root = new_root.?;
+            root.keys.appendAssumeCapacity(split.median);
+            root.children.?.appendAssumeCapacity(self.root.?);
+            root.children.?.appendAssumeCapacity(split.right);
+            self.root = root;
+            new_root = null;
         }
     }
 
@@ -198,8 +205,9 @@ pub const OrderedBTree = struct {
         self.count += 1;
 
         if (node.keys.items.len > ORDER) {
-            const split = try self.splitLeaf(node);
-            return .{ .split = split };
+            // The key is in. Out of memory, the node stays oversized and a
+            // later insert splits it.
+            return .{ .split = self.splitLeaf(node) catch null };
         }
         return .{};
     }
@@ -207,17 +215,18 @@ pub const OrderedBTree = struct {
     fn insertIntoInternal(self: *Self, node: *Node, key: []const u8, node_id: u64) InsertError!InsertResult {
         const idx: usize = node.upperBound(key);
         const child = node.children.?.items[idx];
+        // Room for the child's split before it happens.
+        try node.keys.ensureUnusedCapacity(self.allocator, 1);
+        try node.children.?.ensureUnusedCapacity(self.allocator, 1);
         const result = try self.insertInto(child, key, node_id);
 
         if (result.split) |split| {
             const insert_pos = node.lowerBound(split.median);
-            try node.keys.insert(self.allocator, insert_pos, split.median);
-            errdefer _ = node.keys.orderedRemove(insert_pos);
-            try node.children.?.insert(self.allocator, insert_pos + 1, split.right);
+            node.keys.insertAssumeCapacity(insert_pos, split.median);
+            node.children.?.insertAssumeCapacity(insert_pos + 1, split.right);
 
             if (node.keys.items.len > ORDER) {
-                const new_split = try self.splitInternal(node);
-                return .{ .split = new_split };
+                return .{ .split = self.splitInternal(node) catch null };
             }
         }
         return .{ .replaced = result.replaced };
@@ -226,7 +235,12 @@ pub const OrderedBTree = struct {
     fn splitLeaf(self: *Self, node: *Node) !SplitResult {
         const mid = node.keys.items.len / 2;
         const right = try Node.initLeaf(self.allocator);
-        errdefer right.deinit(self.allocator);
+        errdefer {
+            // The keys are still `node`'s: only destroy the container.
+            right.keys.deinit(self.allocator);
+            right.values.?.deinit(self.allocator);
+            self.allocator.destroy(right);
+        }
 
         try right.keys.appendSlice(self.allocator, node.keys.items[mid..]);
         try right.values.?.appendSlice(self.allocator, node.values.?.items[mid..]);

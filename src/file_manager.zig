@@ -42,6 +42,11 @@ pub const FileManager = struct {
     encryption_key: ?[32]u8 = null, // TDE key for page encryption
     files: [FILE_COUNT]?std.Io.File, // indexed by @intFromEnum(FileId)
     pagers: [FILE_COUNT]?Pager, // one Pager per open file
+    /// A store sync failed. The kernel may have dropped the pages it could not
+    /// write and reports that once, so a later sync proves nothing: every one
+    /// fails until the store is reopened, which keeps the WAL that recovery
+    /// writes them from (SONNY-8470).
+    sync_failed: bool = false,
     /// TEST-ONLY: every store sync fails. `void` outside test builds.
     test_fail_sync: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
@@ -190,6 +195,8 @@ pub const FileManager = struct {
     }
 
     fn syncPager(self: *FileManager, p: *const Pager) !void {
+        if (self.sync_failed) return error.StoreSyncFailed;
+        errdefer self.sync_failed = true;
         if (builtin.is_test and self.test_fail_sync) return error.InputOutput;
         try p.sync();
     }

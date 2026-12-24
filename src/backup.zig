@@ -252,6 +252,7 @@ pub const Backup = struct {
             try out_file.writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), &hmac_tag);
             total_bytes += HmacSha256.mac_length;
         }
+        try out_file.sync(std.Io.Threaded.global_single_threaded.io());
 
         return .{
             .graph_uuid = graph_dir.graph_uuid,
@@ -377,11 +378,16 @@ pub const Backup = struct {
                 out_file.close(io);
                 if (dir_handle) |*d| d.close(io);
             }
-            const name_copy = try self.allocator.dupe(u8, name);
-            errdefer self.allocator.free(name_copy);
-            try created_files.append(self.allocator, name_copy);
+            {
+                errdefer if (dir_handle) |d| d.deleteFile(io, std.fs.path.basename(name)) catch {} else target.deleteFile(io, name) catch {};
+                const name_copy = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(name_copy);
+                try created_files.append(self.allocator, name_copy);
+            }
 
             _ = try copyTrackedToFile(&file, &out_file, &pos, file_size, layout, &crc, &hmac_ctx);
+            try out_file.sync(io);
+            if (dir_handle) |d| try syncDir(io, d);
 
             files_restored += 1;
             total_bytes += file_size;
@@ -405,6 +411,7 @@ pub const Backup = struct {
                 return error.HmacMismatch;
             }
         }
+        try syncDir(io, target);
 
         return .{
             .graph_uuid = header.graph_uuid,
@@ -670,10 +677,7 @@ pub const Backup = struct {
         errdefer self.allocator.free(data);
 
         const bytes_read = try file.readPositionalAll(std.Io.Threaded.global_single_threaded.io(), data, 0);
-        if (bytes_read != stat.size) {
-            self.allocator.free(data);
-            return error.InvalidData;
-        }
+        if (bytes_read != stat.size) return error.InvalidData;
 
         return data;
     }
@@ -921,6 +925,14 @@ fn createFileNoFollow(
     });
     if (owns_cursor) dir_handle.* = cursor;
     return out_file;
+}
+
+/// fsync a directory, making the names created in it durable.
+fn syncDir(io: std.Io, dir: std.Io.Dir) !void {
+    // `.iterate`: the handle may be an O_PATH one, which cannot be synced.
+    var d = try dir.openDir(io, ".", .{ .iterate = true });
+    defer d.close(io);
+    try (std.Io.File{ .handle = d.handle, .flags = .{ .nonblocking = false } }).sync(io);
 }
 
 /// SEC-0038: best-effort removal of the files (and the intermediate directories

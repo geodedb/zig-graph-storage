@@ -222,6 +222,10 @@ pub const LabelDictionary = struct {
             const name_len = std.mem.readInt(u32, &u32_buf, .little);
             if (name_len > remaining) return error.InvalidData;
 
+            // Room first: once owned is in name_to_id nothing but a duplicate
+            // id can fail (SONNY-8470).
+            try next.name_to_id.ensureUnusedCapacity(1);
+            try next.id_to_name.ensureUnusedCapacity(1);
             const owned = try allocator.alloc(u8, name_len);
             // owned is freed here on any error before it is adopted into next.name_to_id.
             errdefer allocator.free(owned);
@@ -232,7 +236,7 @@ pub const LabelDictionary = struct {
 
             // Reject duplicate names.  If found_existing the errdefer above
             // frees owned because it was not inserted into name_to_id.
-            const name_gop = try next.name_to_id.getOrPut(owned);
+            const name_gop = next.name_to_id.getOrPutAssumeCapacity(owned);
             if (name_gop.found_existing) return error.InvalidData;
             name_gop.value_ptr.* = id;
 
@@ -240,7 +244,7 @@ pub const LabelDictionary = struct {
             // next.deinit() will free it.  On this error path we remove owned
             // from name_to_id first so that the local errdefer (not deinit)
             // handles the free, preventing a double-free.
-            const id_gop = try next.id_to_name.getOrPut(id);
+            const id_gop = next.id_to_name.getOrPutAssumeCapacity(id);
             if (id_gop.found_existing) {
                 _ = next.name_to_id.remove(owned);
                 return error.InvalidData;
