@@ -680,7 +680,8 @@ below:
   `edges.idx`, `edges_exist.idx`, `adj_in_remote.store`, `adj_in_dir.store`
 - `labels.dict`, `props.catalog`, `ordered_propidx.snap`
 
-Not included, because an open rebuilds them: `propidx_*.btree` and
+Not included, because an open rebuilds them: `propidx_*.btree`,
+`propidx.stamp` (the checkpoint that the `propidx_*.btree` belong to) and
 `prop_rev.idx`. The restore creates an empty log with the graph's identity.
 
 Archives written before 0.4.34 lack `edges_exist.idx`, `adj_in_remote.store`

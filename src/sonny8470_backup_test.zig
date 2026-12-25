@@ -142,7 +142,7 @@ test "SONNY-8470: every file of a graph is in its backup or rebuilt without it" 
         errdefer std.debug.print("neither archived nor rebuilt: {s}\n", .{entry.name});
         // The restore makes an empty log with the graph's identity.
         if (std.mem.eql(u8, entry.name, "wal")) continue;
-        const rebuilt = std.mem.eql(u8, entry.name, "prop_rev.idx") or std.mem.endsWith(u8, entry.name, ".btree");
+        const rebuilt = std.mem.eql(u8, entry.name, "prop_rev.idx") or std.mem.eql(u8, entry.name, "propidx.stamp") or std.mem.endsWith(u8, entry.name, ".btree");
         try testing.expect(rebuilt != has(names.items, entry.name));
     }
 

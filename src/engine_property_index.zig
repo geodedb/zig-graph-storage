@@ -19,6 +19,13 @@
 //!                                   resistant). Each file is magic + version +
 //!                                   CRC32 verified before its contents are
 //!                                   trusted (SEC-0051 verify-before-trust).
+//!   - `propidx.stamp`            : the checkpoint the snapshots belong to, as
+//!                                  an `index_snapshot` header without
+//!                                  entries. Versions before 0.4.34 neither
+//!                                  read nor write it. Their checkpoints
+//!                                  advance the epoch, so what they saved is
+//!                                  rebuilt here, and they load what is saved
+//!                                  here (SONNY-8470).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -28,6 +35,7 @@ const node_mod = @import("node.zig");
 const property_mod = @import("property.zig");
 const index_catalog_mod = @import("index_catalog.zig");
 const property_index_mod = @import("property_index.zig");
+const index_snapshot = @import("index_snapshot.zig");
 const engine_mod = @import("engine.zig");
 const engine_persist = @import("engine_persist.zig");
 const side_file_crypto = @import("side_file_crypto.zig");
@@ -45,6 +53,8 @@ const GraphEngine = engine_mod.GraphEngine;
 
 /// File name for the per-graph index catalog.
 const CATALOG_FILE_NAME = index_catalog_mod.FILE_NAME;
+pub const STAMP_FILE_NAME = "propidx.stamp";
+const STAMP_MAGIC = "GSPIDX1\x00";
 
 /// Owns the catalog and the set of live B+tree property indexes for one engine.
 ///
@@ -351,7 +361,52 @@ pub fn save(engine: *GraphEngine) !void {
         try idx.tree.saveToFileWith(engine.allocator, tree_path, cptr);
     }
 
+    // The snapshots are durable before the stamp that vouches for them.
+    try engine_persist.syncGraphDir(engine);
+    try saveStamp(engine);
     engine.property_catalog_dirty = false;
+}
+
+fn stampPath(engine: *GraphEngine) ![]u8 {
+    return std.fmt.allocPrint(engine.allocator, "{s}/{s}", .{ engine.graph_dir.path, STAMP_FILE_NAME });
+}
+
+fn saveStamp(engine: *GraphEngine) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const path = try stampPath(engine);
+    defer engine.allocator.free(path);
+    const tmp = try std.fmt.allocPrint(engine.allocator, "{s}.tmp", .{path});
+    defer engine.allocator.free(tmp);
+    var writer = index_snapshot.SnapshotWriter.init(engine.allocator);
+    defer writer.deinit();
+    try writer.writeHeader(STAMP_MAGIC, engine.manifest.checkpoint_epoch, engine.manifest.last_checkpoint_lsn, 0);
+    {
+        const file = try std.Io.Dir.cwd().createFile(io, tmp, .{ .permissions = std.Io.File.Permissions.fromMode(0o600) });
+        defer file.close(io);
+        try writer.finalize(file);
+        try file.sync(io);
+    }
+    try std.Io.Dir.cwd().rename(tmp, std.Io.Dir.cwd(), path, io);
+}
+
+/// Whether the snapshots are those of the state that was just opened. Without
+/// a readable stamp they are not.
+fn snapshotsCurrent(engine: *GraphEngine) !bool {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const path = try stampPath(engine);
+    defer engine.allocator.free(path);
+    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    defer file.close(io);
+    var loaded = (index_snapshot.loadFile(engine.allocator, &file, STAMP_MAGIC) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return false,
+    }) orelse return false;
+    defer loaded.deinit();
+    return loaded.checkpoint_epoch == engine.manifest.checkpoint_epoch and
+        loaded.covered_lsn == engine.manifest.last_checkpoint_lsn;
 }
 
 /// Load the catalog and rehydrate live B+trees on open(). A missing catalog
@@ -361,6 +416,8 @@ pub fn save(engine: *GraphEngine) !void {
 /// snapshot; if the snapshot is missing or fails verification (bad magic,
 /// version, or CRC32 — SEC-0051), we transparently rebuild it from the primary
 /// stores so the index is never silently stale or trusted from corrupt bytes.
+/// All of them are rebuilt when they belong to an older state: after a crash,
+/// recovery has replayed writes they do not have (SONNY-8470).
 pub fn load(engine: *GraphEngine) !void {
     const set = &engine.property_index_set;
     set.clearLive();
@@ -378,6 +435,7 @@ pub fn load(engine: *GraphEngine) !void {
         else => return err,
     };
 
+    const current = try snapshotsCurrent(engine);
     for (set.catalog.indexes.items) |def| {
         if (!def.index_type.eql(.{ .builtin = .btree_property })) continue;
         if (def.state == .inactive or def.state == .failed) continue;
@@ -385,8 +443,11 @@ pub fn load(engine: *GraphEngine) !void {
         const tree_path = try indexTreePath(engine, def.label_id, def.property_key);
         defer engine.allocator.free(tree_path);
 
-        var idx = loadOrRebuild(engine, def.label_id, def.property_key, tree_path, policy) catch |err| {
-            return err;
+        var idx = if (current)
+            try loadOrRebuild(engine, def.label_id, def.property_key, tree_path, policy)
+        else blk: {
+            engine.property_catalog_dirty = true;
+            break :blk try buildIndexTree(engine, def.label_id, def.property_key);
         };
         errdefer idx.deinit();
         try set.live.append(set.allocator, idx);

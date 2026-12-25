@@ -1645,6 +1645,13 @@ pub const GraphEngine = struct {
                 };
             }
         }
+        // Rebuilt by the open: nothing was written since, so they are those of
+        // the manifest (SONNY-8470).
+        if (close_err == null and self.property_catalog_dirty and !self.read_only) {
+            engine_property_index.save(self) catch |err| {
+                close_err = err;
+            };
+        }
 
         // H3-P4 #1+#2: refresh + persist the value-ordered index on close
         // whenever a registered ordered index exists — even when
@@ -3791,6 +3798,7 @@ test {
     _ = @import("sonny8470_test.zig");
     _ = @import("sonny8470_durability_test.zig");
     _ = @import("sonny8470_backup_test.zig");
+    _ = @import("sonny8470_index_test.zig");
     _ = @import("sonny8470_restore_test.zig");
     _ = @import("engine_scrub.zig");
     _ = @import("engine_edge_props.zig");
