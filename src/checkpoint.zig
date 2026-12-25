@@ -129,7 +129,11 @@ pub const Checkpointer = struct {
         // this, a failed fsync would clear the flags and a later checkpoint
         // could skip a file whose data is not yet durable.
         errdefer self.buffer_pool.restoreDirtyFiles(dirty_files);
-        try self.file_manager.syncDirty(dirty_files);
+        self.file_manager.syncDirty(dirty_files) catch |err| {
+            self.buffer_pool.noteSyncFailed();
+            return err;
+        };
+        self.buffer_pool.noteSynced();
         if (pre) |step| try step.run(step.ctx);
         try self.faultPoint(.pre_manifest);
 

@@ -343,7 +343,7 @@ opened again; reads keep working.
 | `CommitOutcomeUnknown` (commit, auto-commit calls) | The commit record was written, its sync failed | Reopen, then read whether the transaction is there. Do not report it as committed or as rolled back before |
 | `WalSyncFailed` | An earlier log write or sync failed; this call wrote nothing | Check the disk, close (it returns an error too), reopen |
 | `WalPoisoned` (checkpoint) | The checkpoint is complete, but the log must be opened again | Reopen |
-| `StoreSyncFailed` | A store file could not be synced; the log keeps every record since the last checkpoint | Check the disk, close, reopen: recovery writes the pages again |
+| `StoreSyncFailed` (begin, write, commit, checkpoint, close; rarely a read) | A store file could not be synced; the log keeps every record since the last checkpoint. An open transaction can only be aborted. A read returns it when the page is no longer in memory and the file may hold an older version of it, or when the pages that must stay in memory fill the buffer pool | Check the disk, close, reopen: recovery writes the pages again |
 | `WalCorrupted` (open) | A damaged log record with valid ones after it; the log was not changed. An ordinary power loss while a group of records was being written can cause it too: the disk may have kept a later record and lost an earlier one | See below |
 | `DataCorruption` (open, with a warning about the newest manifest) | The newest manifest is damaged and the log no longer covers the older one | See below |
 

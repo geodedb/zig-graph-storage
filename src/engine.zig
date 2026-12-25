@@ -1000,6 +1000,9 @@ pub const GraphEngine = struct {
     fn ensureWritable(self: *const GraphEngine) !void {
         if (self.read_only) return error.ReadOnlyMode;
         if (self.abort_not_undone != null) return error.AbortNotUndone;
+        // No checkpoint can succeed any more, so the log would only grow
+        // (SONNY-8470).
+        if (self.file_manager.sync_failed) return error.StoreSyncFailed;
     }
 
     /// Node/edge id stride: SHARD_COUNT for a shard of a ShardedGraphEngine,
@@ -3371,6 +3374,7 @@ pub const GraphEngine = struct {
         // SONNY-6529: after an abort that could not be undone, a commit could
         // carry the aborted writes to disk in a shared page's image.
         if (self.abort_not_undone != null) return error.AbortNotUndone;
+        if (self.file_manager.sync_failed) return error.StoreSyncFailed;
         try self.txn_manager.commit(txn);
         self.metrics.txn_committed += 1;
         observability.endOperationSpan(__obs_span, true, "");
@@ -3741,6 +3745,7 @@ test {
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
     _ = @import("sonny8470_test.zig");
+    _ = @import("sonny8470_durability_test.zig");
     _ = @import("engine_scrub.zig");
     _ = @import("engine_edge_props.zig");
     _ = @import("engine_integrity.zig");

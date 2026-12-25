@@ -78,6 +78,10 @@ pub const PageFrame = struct {
     /// Always mutated under the pool mutex.
     hold: Hold = .none,
     lsn: Lsn = 0,
+    /// The `BufferPool.write_epoch` in which this frame's bytes last went to
+    /// the store file; 0 when it was loaded from synced bytes. Under the pool
+    /// mutex.
+    write_epoch: u64 = 0,
     // LRU doubly-linked list pointers (index-based, not pointer-based)
     lru_prev: ?u32 = null, // index into frames array
     lru_next: ?u32 = null, // index into frames array

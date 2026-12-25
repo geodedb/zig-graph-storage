@@ -201,6 +201,22 @@ pub const BufferPool = struct {
     // without ever dropping a fsync the data depends on. Indexed by
     // @intFromEnum(FileId). Always mutated under `mutex`.
     dirty_files: [FILE_COUNT]bool = [_]bool{false} ** FILE_COUNT,
+    /// Number of the current interval between two `takeDirtyFiles` calls. A
+    /// page written in epoch E is durable once `synced_epoch >= E`. Both under
+    /// `mutex`.
+    write_epoch: u64 = 1,
+    synced_epoch: u64 = 0,
+    /// A store sync failed (`noteSyncFailed`): the kernel may have dropped the
+    /// writes since `synced_epoch`, so a later read of such a page from its
+    /// file may return older bytes. From here on the frames that hold them
+    /// (and the dirty ones) are not evicted, and a page that was evicted
+    /// before the failure is not read again. Under `mutex`.
+    sync_failed: bool = false,
+    /// Pages evicted after a write that is not known to be synced, with the
+    /// epoch of that write. Emptied by `noteSynced`. Under `mutex`.
+    evicted_unsynced: std.AutoHashMapUnmanaged(PageKey, u64) = .empty,
+    /// `evicted_unsynced` could not grow: after a failure no page is read.
+    evicted_incomplete: bool = false,
     // PERF-0056: bounded scratch buffer reused by flushAllParallel instead of
     // allocating dirty_count*page_size per checkpoint. Grown on demand up to
     // max_scratch_pages pages; flushes with more dirty pages are written in
@@ -395,6 +411,7 @@ pub const BufferPool = struct {
         self.page_table.deinit();
         self.free_list.deinit(self.allocator);
         self.held.deinit(self.allocator);
+        self.evicted_unsynced.deinit(self.allocator);
         self.allocator.free(self.frames);
         // page_buf is an anonymous mmap (see init), not an allocator allocation.
         std.posix.munmap(@alignCast(self.page_buf));
@@ -552,7 +569,62 @@ pub const BufferPool = struct {
         defer self.mutex.unlock(std.Io.Threaded.global_single_threaded.io());
         const snapshot = self.dirty_files;
         self.dirty_files = [_]bool{false} ** FILE_COUNT;
+        self.write_epoch += 1;
         return snapshot;
+    }
+
+    /// The files of the last `takeDirtyFiles` are synced: the pages written
+    /// before that call are durable. (A page written since is of a later
+    /// epoch.)
+    pub fn noteSynced(self: *BufferPool) void {
+        const io = bpio();
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.synced_epoch = self.write_epoch - 1;
+        // Entries of the current epoch stay; the older ones no longer count
+        // (`evictedUnsynced`) and go with the next empty interval.
+        for (self.dirty_files) |d| if (d) return;
+        self.evicted_unsynced.clearRetainingCapacity();
+        self.evicted_incomplete = false;
+    }
+
+    /// A store sync failed. See `sync_failed`; it stays set until the engine
+    /// is opened again.
+    pub fn noteSyncFailed(self: *BufferPool) void {
+        const io = bpio();
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.sync_failed = true;
+    }
+
+    /// The epoch of the last write of a page the pool does not hold, or 0
+    /// when that write is synced. Caller holds `mutex`.
+    fn evictedUnsynced(self: *const BufferPool, key: PageKey) u64 {
+        const epoch = self.evicted_unsynced.get(key) orelse return 0;
+        return if (epoch > self.synced_epoch) epoch else 0;
+    }
+
+    /// The store file may not hold the last write of this page any more.
+    /// Caller holds `mutex`.
+    fn fileMayBeStale(self: *const BufferPool, key: PageKey) bool {
+        return self.sync_failed and (self.evicted_incomplete or self.evictedUnsynced(key) != 0);
+    }
+
+    /// Remember a frame that leaves the pool before its write is synced.
+    /// Caller holds `mutex`.
+    fn noteEvicted(self: *BufferPool, frame: *const PageFrame) void {
+        if (frame.write_epoch <= self.synced_epoch) return;
+        const key = PageKey{ .file_id = frame.file_id, .page_id = frame.page_id };
+        self.evicted_unsynced.put(self.allocator, key, frame.write_epoch) catch {
+            self.evicted_incomplete = true;
+        };
+    }
+
+    /// Whether `frame` may be an eviction victim now. Caller holds `mutex`.
+    fn mayEvict(self: *const BufferPool, frame: *const PageFrame) bool {
+        if (!frame.isEvictable()) return false;
+        return !self.sync_failed or
+            (frame.write_epoch <= self.synced_epoch and !@atomicLoad(bool, &frame.dirty, .acquire));
     }
 
     /// PERF-0057: OR a previously-drained dirty set back into the live flags.
@@ -689,6 +761,10 @@ pub const BufferPool = struct {
             }
 
             if (self.metrics) |m| m.buffer_misses += 1;
+            if (self.fileMayBeStale(key)) {
+                self.mutex.unlock(io);
+                return error.StoreSyncFailed;
+            }
             // getFrame can fail (e.g. BufferPoolFull when every frame is pinned
             // or mid-eviction). The mutex is held here, so release it before
             // propagating the error -- otherwise the caller's natural retry
@@ -758,6 +834,7 @@ pub const BufferPool = struct {
             frame.evicting = false;
             frame.valid = false;
             frame.lsn = 0;
+            frame.write_epoch = self.evictedUnsynced(key);
 
             // putAssumeCapacity (not put): the table is pre-sized to `capacity`
             // at init and never holds more than `capacity` entries, so it NEVER
@@ -901,6 +978,7 @@ pub const BufferPool = struct {
             frame.evicting = false;
             frame.valid = true;
             frame.lsn = 0;
+            frame.write_epoch = self.evictedUnsynced(key);
 
             self.page_table.putAssumeCapacity(key, frame_idx);
             self.incrResident(file_id);
@@ -1055,6 +1133,7 @@ pub const BufferPool = struct {
                 }
                 @atomicStore(Hold, &frame.hold, .none, .release);
             } else {
+                self.noteEvicted(frame);
                 self.beginTableWrite();
                 _ = self.page_table.remove(key);
                 self.decrResident(frame.file_id);
@@ -1343,6 +1422,7 @@ pub const BufferPool = struct {
                     // PERF-0057: the page reached the OS page cache; flag its file
                     // for fsync so the next checkpoint syncs it (never skips it).
                     self.markFileDirty(self.frames[item.frame_idx].file_id);
+                    self.frames[item.frame_idx].write_epoch = self.write_epoch;
                     // SEC-0037: writePage incremented write_count in the per-flush
                     // copy (data_buf), not in the live cached frame. Propagate the
                     // persisted write_count back so a later flush of this still-cached
@@ -1409,13 +1489,16 @@ pub const BufferPool = struct {
     /// the pager (bypassing the pool) must read this one through the pool.
     /// True while the frame is dirty and while a flush's write of it is in
     /// flight: a flush clears `dirty` when it copies the frame, before its
-    /// write reaches the file. False for a page the pool does not hold.
+    /// write reaches the file. False for a page the pool does not hold, unless
+    /// a failed sync may have lost its last write (`sync_failed`).
     pub fn pageNewerThanDisk(self: *BufferPool, file_id: FileId, page_id: PageId) bool {
         const io = bpio();
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        const idx = self.page_table.get(.{ .file_id = file_id, .page_id = page_id }) orelse return false;
-        return self.frames[idx].newerThanDisk();
+        const key = PageKey{ .file_id = file_id, .page_id = page_id };
+        const idx = self.page_table.get(key) orelse return self.fileMayBeStale(key);
+        const frame = &self.frames[idx];
+        return frame.newerThanDisk() or (self.sync_failed and frame.write_epoch > self.synced_epoch);
     }
 
     /// Get the frame index for a given frame pointer.
@@ -1502,6 +1585,7 @@ pub const BufferPool = struct {
         // fsync before its data is durable. Flag it so the next checkpoint syncs
         // exactly this file (and never skips it).
         self.markFileDirty(fid);
+        frame.write_epoch = self.write_epoch;
 
         // SEC-0037: writePage incremented write_count in its private copy `buf`,
         // not in the live cached frame. Propagate the persisted write_count back
@@ -1605,7 +1689,7 @@ pub const BufferPool = struct {
             while (current) |idx| {
                 const frame = &self.frames[idx];
                 const prev = frame.lru_prev;
-                if (frame.isEvictable()) {
+                if (self.mayEvict(frame)) {
                     if (self.wouldUnderflowReserve(frame.file_id)) {
                         saw_reserved_evictable = true;
                     } else if (@atomicLoad(u8, &frame.referenced, .acquire) != 0) {
@@ -1643,7 +1727,7 @@ pub const BufferPool = struct {
                 while (current) |idx| {
                     const frame = &self.frames[idx];
                     const prev = frame.lru_prev;
-                    if (frame.isEvictable()) {
+                    if (self.mayEvict(frame)) {
                         if (@atomicLoad(u8, &frame.referenced, .acquire) != 0) {
                             @atomicStore(u8, &frame.referenced, 0, .monotonic);
                             made_progress2 = true;
@@ -1667,6 +1751,7 @@ pub const BufferPool = struct {
             // the WAL is synced (one sync releases all of them).
             if (try self.syncUnsyncedLocked()) continue;
 
+            if (self.sync_failed) return error.StoreSyncFailed;
             return error.BufferPoolFull;
         }
     }
@@ -1736,6 +1821,7 @@ pub const BufferPool = struct {
         // (4) Teardown under a gen bracket so the lock-free fast path never
         // observes a half-removed frame. No pin_count re-check is needed: the
         // sentinel has held the frame exclusively since the claim.
+        self.noteEvicted(frame);
         self.beginTableWrite();
         const key = PageKey{ .file_id = frame.file_id, .page_id = frame.page_id };
         _ = self.page_table.remove(key);
