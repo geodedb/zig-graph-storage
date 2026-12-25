@@ -3791,6 +3791,7 @@ test {
     _ = @import("sonny8470_test.zig");
     _ = @import("sonny8470_durability_test.zig");
     _ = @import("sonny8470_backup_test.zig");
+    _ = @import("sonny8470_restore_test.zig");
     _ = @import("engine_scrub.zig");
     _ = @import("engine_edge_props.zig");
     _ = @import("engine_integrity.zig");

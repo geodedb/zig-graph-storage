@@ -303,6 +303,13 @@ try backup.restoreBackup("/backups/graph.geob", "/var/data/restored");
 Restore extracts all files to the target directory. After restore, open the
 graph normally with `GraphEngine.open()`.
 
+The target may not hold the log of another state of the graph: the next open
+would replay it over the restored pages. If `wal/graph.wal` is not empty, or
+`wal/graph.wal.ckpt` exists, the restore returns `RestoreTargetHasLog` and
+changes nothing. Restore into a new directory, or move the old one away first.
+The two files of the log hold commits made since the backup: keep them until
+the restored graph is checked.
+
 For legacy CRC-only version-1 archives, restore is disabled by default. Opt in
 explicitly only when you are handling a known-trusted historical archive:
 
@@ -368,7 +375,7 @@ opened again; reads keep working.
 | `WalPoisoned` (checkpoint) | The checkpoint is complete, but the log must be opened again | Reopen |
 | `StoreSyncFailed` (begin, write, commit, checkpoint, close; rarely a read) | A store file could not be synced; the log keeps every record since the last checkpoint. An open transaction can only be aborted. A read returns it when the page is no longer in memory and the file may hold an older version of it, or when the pages that must stay in memory fill the buffer pool | Check the disk, close, reopen: recovery writes the pages again |
 | `WalCorrupted` (open) | A damaged log record with valid ones after it; the log was not changed. An ordinary power loss while a group of records was being written can cause it too: the disk may have kept a later record and lost an earlier one | See below |
-| `DataCorruption` (open, with a warning about a damaged manifest) | A manifest is damaged, and the log no longer holds what the other one needs or cannot show that it does | See below |
+| `DataCorruption` (open, with a warning about the log) | The log does not hold, or cannot show that it holds, everything after the newest readable manifest: a newer manifest is damaged or lost, or the store files and the log are of different ages, for example after a copy or a restore by hand | See below |
 
 The engine has no switch that opens a store past `WalCorrupted` or a damaged
 newest manifest: it would drop committed transactions or reuse ids. Copy the

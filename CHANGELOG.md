@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When `repairAdjTailEntries` fails after it changed an entry, the derived indexes are rebuilt at their next use and are not saved before; it returns `StoreSyncFailed` after a failed store sync, as every write does (SONNY-8470).
 - A backup holds every store file, also those of the co-located incoming edges. An open after the restore of an older archive rebuilds these edges; see `docs/operations.md` (SONNY-8470).
 - The rebuild of the co-located incoming edges works with a buffer pool of any size (SONNY-8470).
+- A restore into a directory that holds a log returns `RestoreTargetHasLog` and changes nothing. An open checks in every case that the log continues the state of the store files and returns `DataCorruption` otherwise; before, it did so only with a damaged manifest (SONNY-8470).
 
 ## [0.4.33] - 2026-12-21
 

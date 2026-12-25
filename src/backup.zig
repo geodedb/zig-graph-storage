@@ -281,6 +281,8 @@ pub const Backup = struct {
     }
 
     /// Restore a backup and return a structured result for automation.
+    /// `error.RestoreTargetHasLog`: the target holds a log that is not empty,
+    /// or its `.ckpt` file. Nothing was changed.
     pub fn restoreBackupResult(self: *Backup, backup_path: []const u8, target_dir: []const u8) !RestoreResult {
         const file = try std.Io.Dir.cwd().openFile(std.Io.Threaded.global_single_threaded.io(), backup_path, .{});
         defer file.close(std.Io.Threaded.global_single_threaded.io());
@@ -305,6 +307,8 @@ pub const Backup = struct {
         if (!std.mem.eql(u8, &expected_uuid, &header.graph_uuid)) {
             return error.UuidMismatch;
         }
+
+        try refuseExistingLog(target_dir);
 
         // SEC-0038: Pass 1 — authenticate the ENTIRE archive (structure, CRC,
         // and HMAC for V2) without writing a single byte to disk. Any failure
@@ -615,6 +619,27 @@ pub const Backup = struct {
             total_bytes.* += chunk.len;
             read_offset += bytes_read;
             remaining -= bytes_read;
+        }
+    }
+
+    /// The next open would replay a log that is already in the target over the
+    /// restored pages, although it belongs to another state of the graph
+    /// (SONNY-8470).
+    fn refuseExistingLog(target_dir: []const u8) !void {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        var target = std.Io.Dir.cwd().openDir(io, target_dir, .{}) catch |err| switch (err) {
+            error.FileNotFound => return,
+            else => return err,
+        };
+        defer target.close(io);
+        for ([_][]const u8{ "wal/" ++ WAL_FILE, "wal/" ++ WAL_FILE ++ ".ckpt" }, 0..) |name, i| {
+            const stat = target.statFile(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+            if (i == 0 and stat.kind == .file and stat.size == 0) continue;
+            std.log.warn("graph-storage: {s}/{s} belongs to another state of the graph; move it away before the restore (SONNY-8470)", .{ target_dir, name });
+            return error.RestoreTargetHasLog;
         }
     }
 

@@ -346,9 +346,10 @@ pub const Recovery = struct {
         var wal_dir = try std.Io.Dir.cwd().openDir(std.Io.Threaded.global_single_threaded.io(), wal_dir_path, .{});
         defer wal_dir.close(std.Io.Threaded.global_single_threaded.io());
 
-        // If the damaged slot was the newer one and its checkpoint truncated
-        // records this one needs, its counters and ids are behind the pages
-        // (SONNY-8470).
+        // If a newer checkpoint truncated records this manifest needs, its
+        // counters and ids are behind the pages, and the log continues a
+        // later state: the newer manifest was damaged or lost, or the files
+        // and the log are of different ages (SONNY-8470).
         var wal = WalManager.init(
             self.allocator,
             wal_dir,
@@ -360,7 +361,7 @@ pub const Recovery = struct {
             else => return err,
         };
         defer wal.deinit();
-        if (slots.damaged and try wal.truncatedPast(m.last_checkpoint_lsn))
+        if (try wal.truncatedPast(m.last_checkpoint_lsn))
             return refuseOlderManifest(graph_dir, m.last_checkpoint_lsn);
 
         const start_lsn = if (m.last_checkpoint_lsn > 0) m.last_checkpoint_lsn + 1 else 1;
@@ -708,7 +709,7 @@ pub const Recovery = struct {
     }
 
     fn refuseOlderManifest(graph_dir: *const GraphDir, frontier: u64) error{DataCorruption} {
-        std.log.warn("graph-storage: a manifest of {s} is damaged, and the log does not show that it still holds everything after checkpoint LSN {d} of the other one; refusing to open what may be an older state", .{ graph_dir.path, frontier });
+        std.log.warn("graph-storage: the log of {s} does not show that it still holds everything after checkpoint LSN {d} of the newest readable manifest; refusing to open what may be an older state", .{ graph_dir.path, frontier });
         return error.DataCorruption;
     }
 

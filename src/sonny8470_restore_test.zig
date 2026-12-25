@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2024-2025 CodePros
+
+//! SONNY-8470: a backup or a restore that cannot give the whole graph is an
+//! error and changes nothing.
+
+const std = @import("std");
+const testing = std.testing;
+const alloc = testing.allocator;
+const GraphEngine = @import("engine.zig").GraphEngine;
+const Backup = @import("backup.zig").Backup;
+const GraphConfig = @import("config.zig").GraphConfig;
+const GraphDir = @import("graph_dir.zig").GraphDir;
+const test_support = @import("testing_support.zig");
+
+const uuid = [_]u8{0x87} ** 16;
+const io = std.Io.Threaded.global_single_threaded.io();
+const cwd = std.Io.Dir.cwd();
+
+fn addNode(eng: *GraphEngine) !u64 {
+    const txn = try eng.beginTxn();
+    const id = try eng.allocNode();
+    try eng.putNodeTxn(id, test_support.emptyNode(1), txn);
+    try eng.commitTxn(txn);
+    return id;
+}
+
+fn copyTree(from: []const u8, to: []const u8) !void {
+    try cwd.createDirPath(io, to);
+    var src = try cwd.openDir(io, from, .{ .iterate = true });
+    defer src.close(io);
+    var dst = try cwd.openDir(io, to, .{});
+    defer dst.close(io);
+    var walker = try src.walk(alloc);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| switch (entry.kind) {
+        .directory => try dst.createDirPath(io, entry.path),
+        else => {
+            const bytes = try src.readFileAlloc(io, entry.path, alloc, .unlimited);
+            defer alloc.free(bytes);
+            try dst.writeFile(io, .{ .sub_path = entry.path, .data = bytes });
+        },
+    };
+}
+
+/// Every name and byte under `path`, in an order that does not depend on the
+/// directory.
+fn treeHash(path: []const u8) !u64 {
+    var dir = try cwd.openDir(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(alloc);
+    defer walker.deinit();
+    var sum: u64 = 0;
+    while (try walker.next(io)) |entry| {
+        var h = std.hash.Wyhash.init(0);
+        h.update(entry.path);
+        if (entry.kind == .file) {
+            const bytes = try dir.readFileAlloc(io, entry.path, alloc, .unlimited);
+            defer alloc.free(bytes);
+            h.update("\x00");
+            h.update(bytes);
+        }
+        sum +%= h.final();
+    }
+    return sum;
+}
+
+fn count(dir_path: []const u8) !usize {
+    var dir = try cwd.openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    var n: usize = 0;
+    while (try it.next(io)) |_| n += 1;
+    return n;
+}
+
+const Paths = struct {
+    td: test_support.TestDataDir,
+    arena: std.heap.ArenaAllocator,
+
+    fn init() !Paths {
+        return .{ .td = try test_support.TestDataDir.init(alloc), .arena = .init(alloc) };
+    }
+    fn deinit(self: *Paths) void {
+        self.arena.deinit();
+        self.td.deinit();
+    }
+    fn sub(self: *Paths, parts: []const []const u8) ![]u8 {
+        const rest = try std.fs.path.join(self.arena.allocator(), parts);
+        return std.fs.path.join(self.arena.allocator(), &.{ self.td.path, rest });
+    }
+    /// The graph's directory below the data directory `name`.
+    fn graph(self: *Paths, name: []const u8) ![]u8 {
+        const data = try self.sub(&.{name});
+        var gd = try GraphDir.open(alloc, data, uuid);
+        defer gd.deinit();
+        return self.arena.allocator().dupe(u8, gd.path);
+    }
+};
+
+fn restore(archive: []const u8, target: []const u8) !void {
+    var bk = Backup.init(alloc);
+    bk.setExpectedGraphUuid(uuid);
+    bk.enableLegacyV1Restore();
+    try bk.restoreBackup(archive, target);
+}
+
+fn backup(dir: []const u8, archive: []const u8, key: ?[32]u8) !void {
+    var bk = if (key) |k| Backup.initWithKey(alloc, k) else Backup.init(alloc);
+    defer bk.deinit();
+    _ = try bk.createBackup(&.{ .allocator = alloc, .path = dir, .graph_uuid = uuid }, archive);
+}
+
+test "SONNY-8470: a restore beside a log of another state is refused and changes nothing" {
+    var p = try Paths.init();
+    defer p.deinit();
+    const archive = try p.sub(&.{"g.geob"});
+    const data = try p.sub(&.{"src"});
+    var last: u64 = 0;
+    {
+        const eng = try GraphEngine.create(alloc, data, uuid, test_support.testConfig());
+        defer eng.close() catch {};
+        _ = try addNode(eng);
+        try eng.checkpoint();
+        try backup(eng.graph_dir.path, archive, null);
+        // The log is truncated at a later number than the archive's, and then
+        // holds one more commit.
+        for (0..5) |_| _ = try addNode(eng);
+        try eng.checkpoint();
+        last = try addNode(eng);
+        try copyTree(data, try p.sub(&.{"crashed"}));
+    }
+    const target = try p.graph("crashed");
+    var dir = try cwd.openDir(io, target, .{ .iterate = true });
+    defer dir.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(alloc);
+    var it = dir.iterate();
+    while (try it.next(io)) |e| {
+        if (e.kind == .file) try names.append(alloc, try p.arena.allocator().dupe(u8, e.name));
+    }
+    for (names.items) |name| try dir.deleteFile(io, name);
+
+    for ([_][]const u8{ "log and number", "number alone", "log alone" }) |what| {
+        errdefer std.debug.print("{s}\n", .{what});
+        const log = try dir.readFileAlloc(io, "wal/graph.wal", alloc, .unlimited);
+        defer alloc.free(log);
+        const number = try dir.readFileAlloc(io, "wal/graph.wal.ckpt", alloc, .unlimited);
+        defer alloc.free(number);
+        if (std.mem.eql(u8, what, "number alone")) try dir.deleteFile(io, "wal/graph.wal");
+        if (std.mem.eql(u8, what, "log alone")) try dir.deleteFile(io, "wal/graph.wal.ckpt");
+        const before = try treeHash(target);
+        try testing.expectError(error.RestoreTargetHasLog, restore(archive, target));
+        try testing.expectEqual(before, try treeHash(target));
+        try dir.writeFile(io, .{ .sub_path = "wal/graph.wal", .data = log });
+        try dir.writeFile(io, .{ .sub_path = "wal/graph.wal.ckpt", .data = number });
+    }
+
+    // Moved away, the restore works. An empty log and the identity may stay.
+    try dir.deleteFile(io, "wal/graph.wal.ckpt");
+    try dir.writeFile(io, .{ .sub_path = "wal/graph.wal", .data = "" });
+    try restore(archive, target);
+    const eng = try GraphEngine.open(alloc, try p.sub(&.{"crashed"}), uuid, test_support.testConfig());
+    defer eng.close() catch {};
+    try testing.expect((try eng.getNode(last)) == null);
+}
+
+test "SONNY-8470: store files older than what the log starts with do not open" {
+    var p = try Paths.init();
+    defer p.deinit();
+    const data = try p.sub(&.{"src"});
+    const eng = try GraphEngine.create(alloc, data, uuid, test_support.testConfig());
+    defer eng.close() catch {};
+    _ = try addNode(eng);
+    try eng.checkpoint();
+    // Both manifest slots are filled and good.
+    try eng.checkpoint();
+    try copyTree(data, try p.sub(&.{"mixed"}));
+    try copyTree(data, try p.sub(&.{"emptied"}));
+    for (0..5) |_| _ = try addNode(eng);
+    try eng.checkpoint();
+    const wal = try std.fs.path.join(p.arena.allocator(), &.{ eng.graph_dir.path, "wal" });
+    try copyTree(wal, try std.fs.path.join(p.arena.allocator(), &.{ try p.graph("emptied"), "wal" }));
+    _ = try addNode(eng);
+    try copyTree(wal, try std.fs.path.join(p.arena.allocator(), &.{ try p.graph("mixed"), "wal" }));
+
+    for ([_][]const u8{ "emptied", "mixed" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        for (0..2) |_| {
+            if (GraphEngine.open(alloc, try p.sub(&.{name}), uuid, test_support.testConfig())) |e| {
+                e.close() catch {};
+                return error.TestExpectedError;
+            } else |err| try testing.expectEqual(error.DataCorruption, err);
+        }
+    }
+}
