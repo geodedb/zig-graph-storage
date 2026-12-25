@@ -407,7 +407,7 @@ pub const OrderedPropertyIndex = struct {
         var loaded = (if (policy.cipher != null)
             try index_snapshot.loadPayloadWith(self.allocator, &file, SNAPSHOT_MAGIC, 0, policy, .ordered_index, SNAPSHOT_FILE_NAME)
         else
-            try index_snapshot.loadPayload(self.allocator, &file, SNAPSHOT_MAGIC, 0)) orelse return null;
+            try index_snapshot.loadPayload(self.allocator, &file, SNAPSHOT_MAGIC, 0)) orelse return error.InvalidFormat; // empty
         defer loaded.deinit();
 
         self.clearAll();

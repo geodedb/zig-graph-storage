@@ -166,6 +166,9 @@ pub const RevMapOp = struct {
 ///
 /// The engine owns all component structs and coordinates their interactions.
 /// It supports creating new graphs and opening existing ones with crash recovery.
+/// Also what `GraphConfig.log_fn` gets.
+const ordered_index_lost = "ordered_propidx.snap cannot be used; create the ordered indexes again";
+
 pub const GraphEngine = struct {
     /// SONNY-6657: see `engine_undo.DiscardStep`.
     pub const DiscardStep = engine_undo.DiscardStep;
@@ -895,7 +898,12 @@ pub const GraphEngine = struct {
             var cipher = engine_persist.sideCipher(self);
             defer if (cipher) |*c| c.deinit();
             const policy = engine_persist.sideReadPolicy(self, if (cipher) |*c| c else null);
-            break :blk self.ordered_property_index.loadFromFileWith(self.graph_dir.path, policy) catch null;
+            break :blk self.ordered_property_index.loadFromFileWith(self.graph_dir.path, policy) catch |err| {
+                // The names of the indexes are nowhere else (SONNY-8470).
+                std.log.warn("graph-storage: the ordered indexes of {s} are not available ({s}): " ++ ordered_index_lost, .{ self.graph_dir.path, @errorName(err) });
+                if (cfg.log_fn) |f| f(.warn, ordered_index_lost);
+                break :blk null;
+            };
         };
         if (ordered_snapshot_stamp) |stamp| {
             if (stamp.epoch == self.manifest.checkpoint_epoch and

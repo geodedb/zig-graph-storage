@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lost manifest is treated like a damaged one. The entries of `wal/` are synced when a graph is created, opened or restored. An archive ends with the manifests, so that the result of an interrupted restore does not open (SONNY-8470).
 - An abort whose record cannot be written, for example because the disk is full, ends the transaction all the same; before, every later checkpoint was deferred (SONNY-8470).
 - After a crash the property indexes (`createPropertyIndex`) are rebuilt when they lack writes that recovery replayed. `propidx.stamp` names the checkpoint they belong to. Earlier versions ignore it and load the indexes as they are; what they saved is rebuilt by the next open with this version. Within a session a lookup still shows the last checkpoint (SONNY-8470).
+- When `ordered_propidx.snap` cannot be used, the open says so in the log and to `GraphConfig.log_fn`: the ordered indexes have to be created again (SONNY-8470).
 - A restore into a directory that holds a log returns `RestoreTargetHasLog` and changes nothing. An open checks in every case that the log continues the state of the store files and returns `DataCorruption` otherwise; before, it did so only with a damaged manifest (SONNY-8470).
 
 ## [0.4.33] - 2026-12-21

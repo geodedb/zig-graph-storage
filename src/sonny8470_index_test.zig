@@ -108,3 +108,34 @@ test "SONNY-8470: property indexes without a readable stamp are rebuilt" {
         try testing.expectEqual(@as(?u64, id), try eng.lookupPropertyIndex(label, "k", .{ .int = 10 }));
     }
 }
+
+var warnings: usize = 0;
+
+fn onLog(level: LogLevel, msg: []const u8) void {
+    if (level == .warn and std.mem.indexOf(u8, msg, "ordered_propidx.snap") != null) warnings += 1;
+}
+
+test "SONNY-8470: ordered indexes that cannot be loaded are reported" {
+    var td = try test_support.TestDataDir.init(alloc);
+    defer td.deinit();
+    var cfg = test_support.testConfig();
+    cfg.log_fn = onLog;
+    var path: []u8 = undefined;
+    {
+        const eng = try GraphEngine.create(alloc, td.path, uuid, cfg);
+        defer eng.close() catch {};
+        const label = try eng.getOrAssignLabel("L");
+        _ = try addNode(eng, label, 10);
+        try eng.createOrderedIndex(label, "k");
+        path = try std.fs.path.join(alloc, &.{ eng.graph_dir.path, "ordered_propidx.snap" });
+    }
+    defer alloc.free(path);
+    const good = try cwd.readFileAlloc(io, path, alloc, .unlimited);
+    defer alloc.free(good);
+    for ([_][]const u8{ good, good[0 .. good.len - 1], "" }, [_]usize{ 0, 1, 1 }) |data, want| {
+        try cwd.writeFile(io, .{ .sub_path = path, .data = data });
+        warnings = 0;
+        try (try GraphEngine.open(alloc, td.path, uuid, cfg)).close();
+        try testing.expectEqual(want, warnings);
+    }
+}
