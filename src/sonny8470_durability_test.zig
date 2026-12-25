@@ -275,9 +275,10 @@ test "SONNY-8470: a backup that fails leaves the previous one at its path" {
     defer a.free(after);
     try testing.expectEqualSlices(u8, before, after);
     // Nothing else is left behind.
-    const tmp = try std.fmt.allocPrint(a, "{s}.tmp", .{out});
-    defer a.free(tmp);
-    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, tmp, .{}));
+    var dir = try std.Io.Dir.cwd().openDir(io, td.path, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| try testing.expect(!std.mem.startsWith(u8, entry.name, "graph.backup."));
 
     try std.Io.Dir.cwd().deleteDir(io, last);
     _ = try backup.createBackup(&gd, out);

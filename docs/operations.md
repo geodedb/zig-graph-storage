@@ -293,6 +293,10 @@ files, label dictionary, and index catalog (`docs/format-spec.md`, section 6.5).
 When an encryption key is provided,
 the backup uses version 2 with an HMAC-SHA256 integrity tag.
 
+The archive is written to `<path>.<random>.tmp` and renamed when it is complete
+and durable. An interrupted backup leaves that file, which can be deleted when
+no backup to this path is running.
+
 ### Restoring from backup
 
 ```zig

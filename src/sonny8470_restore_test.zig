@@ -194,3 +194,39 @@ test "SONNY-8470: store files older than what the log starts with do not open" {
         }
     }
 }
+
+test "SONNY-8470: two backups to one path do not disturb each other or other files" {
+    var p = try Paths.init();
+    defer p.deinit();
+    const data = try p.sub(&.{"src"});
+    try (try GraphEngine.create(alloc, data, uuid, test_support.testConfig())).close();
+    const Second = struct {
+        dir: []const u8,
+        out: []const u8,
+        done: bool = false,
+
+        fn run(ctx: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            backup(self.dir, self.out, null) catch return;
+            self.done = true;
+        }
+    };
+    const out_dir = try p.sub(&.{"out"});
+    try cwd.createDirPath(io, out_dir);
+    const out = try p.sub(&.{ "out", "g.geob" });
+    const other = try p.sub(&.{ "out", "g.geob.tmp" });
+    try cwd.writeFile(io, .{ .sub_path = other, .data = "not ours" });
+
+    var second = Second{ .dir = try p.graph("src"), .out = out };
+    var bk = Backup.init(alloc);
+    bk.test_before_rename_hook = .{ .ctx = &second, .func = Second.run };
+    _ = try bk.createBackup(&.{ .allocator = alloc, .path = second.dir, .graph_uuid = uuid }, out);
+    try testing.expect(second.done);
+
+    const kept = try cwd.readFileAlloc(io, other, alloc, .unlimited);
+    defer alloc.free(kept);
+    try testing.expectEqualStrings("not ours", kept);
+    try testing.expectEqual(@as(usize, 2), try count(out_dir));
+    bk.test_before_rename_hook = null;
+    try testing.expect(try bk.validateBackup(out));
+}

@@ -128,6 +128,8 @@ pub const Backup = struct {
     /// in production; the extraction pass re-verifies the bytes it reads, so an
     /// in-place rewrite here is detected and the restore fails closed.
     test_post_auth_hook: ?TestHook = null,
+    /// Test-only: called when an archive is complete and not yet renamed.
+    test_before_rename_hook: ?TestHook = null,
 
     pub const TestHook = struct {
         ctx: *anyopaque,
@@ -164,28 +166,33 @@ pub const Backup = struct {
     /// The backup is a simple archive: header + file entries.
     /// When encryption_key is set, uses version 2 with HMAC-SHA256 tag.
     ///
-    /// It is written to `<output_path>.tmp` and renamed when it is complete
-    /// and durable: until then a backup that is already at `output_path`
-    /// stays, also when this one fails (SONNY-8470).
+    /// It is written to a new file, `<output_path>.<random>.tmp`, and renamed
+    /// when it is complete and durable: until then a backup that is already at
+    /// `output_path` stays, also when this one fails, and another call that
+    /// writes to the same path is not disturbed. The last rename wins. An
+    /// interrupted call leaves its `.tmp` file, which can be deleted
+    /// (SONNY-8470).
     pub fn createBackup(self: *Backup, graph_dir: *const GraphDir, output_path: []const u8) !BackupResult {
         const io = std.Io.Threaded.global_single_threaded.io();
         const cwd = std.Io.Dir.cwd();
-        const tmp_path = try std.fmt.allocPrint(self.allocator, "{s}.tmp", .{output_path});
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        const tmp_path = try std.fmt.allocPrint(self.allocator, "{s}.{x}.tmp", .{ output_path, &random });
         defer self.allocator.free(tmp_path);
-        // A backup that was interrupted can have left one.
-        cwd.deleteFile(io, tmp_path) catch |err| if (err != error.FileNotFound) return err;
+        const out_file = try cwd.createFile(io, tmp_path, .{ .permissions = std.Io.File.Permissions.fromMode(owner_only_file_mode), .exclusive = true });
+        // Only from here on the name is this call's own.
         errdefer cwd.deleteFile(io, tmp_path) catch {};
-
-        const result = try self.writeArchive(graph_dir, tmp_path);
+        const result = blk: {
+            defer out_file.close(io);
+            break :blk try self.writeArchive(graph_dir, out_file);
+        };
+        if (self.test_before_rename_hook) |hook| hook.func(hook.ctx);
         try cwd.rename(tmp_path, cwd, output_path, io);
         try graph_dir_mod.syncParent(output_path);
         return result;
     }
 
-    fn writeArchive(self: *Backup, graph_dir: *const GraphDir, output_path: []const u8) !BackupResult {
-        const out_file = try std.Io.Dir.cwd().createFile(std.Io.Threaded.global_single_threaded.io(), output_path, .{ .permissions = std.Io.File.Permissions.fromMode(owner_only_file_mode), .exclusive = true });
-        defer out_file.close(std.Io.Threaded.global_single_threaded.io());
-
+    fn writeArchive(self: *Backup, graph_dir: *const GraphDir, out_file: std.Io.File) !BackupResult {
         const version: u16 = if (self.encryption_key != null) BACKUP_VERSION_HMAC else BACKUP_VERSION;
 
         var crc = Crc32.init();
