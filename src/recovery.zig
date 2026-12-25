@@ -346,22 +346,22 @@ pub const Recovery = struct {
         var wal_dir = try std.Io.Dir.cwd().openDir(std.Io.Threaded.global_single_threaded.io(), wal_dir_path, .{});
         defer wal_dir.close(std.Io.Threaded.global_single_threaded.io());
 
-        var wal = try WalManager.init(
+        // If the damaged slot was the newer one and its checkpoint truncated
+        // records this one needs, its counters and ids are behind the pages
+        // (SONNY-8470).
+        var wal = WalManager.init(
             self.allocator,
             wal_dir,
             graph_dir.graph_uuid,
             m.last_checkpoint_lsn,
-            .{ .encryption_key = self.encryption_key },
-        );
+            .{ .encryption_key = self.encryption_key, .refuse_lost_number = slots.damaged },
+        ) catch |err| switch (err) {
+            error.WalTruncated => return refuseOlderManifest(graph_dir, m.last_checkpoint_lsn),
+            else => return err,
+        };
         defer wal.deinit();
-
-        // The damaged slot was the newer one, and its checkpoint truncated
-        // records this one needs: its counters and ids are behind the pages
-        // (SONNY-8470).
-        if (slots.damaged and try wal.truncatedPast(m.last_checkpoint_lsn)) {
-            std.log.warn("graph-storage: the newest manifest of {s} is damaged, and the log no longer holds what follows checkpoint LSN {d} of the other one; refusing to open the older state", .{ graph_dir.path, m.last_checkpoint_lsn });
-            return error.DataCorruption;
-        }
+        if (slots.damaged and try wal.truncatedPast(m.last_checkpoint_lsn))
+            return refuseOlderManifest(graph_dir, m.last_checkpoint_lsn);
 
         const start_lsn = if (m.last_checkpoint_lsn > 0) m.last_checkpoint_lsn + 1 else 1;
         var saw_records = false;
@@ -705,6 +705,11 @@ pub const Recovery = struct {
         try self.drainWal(&wal, graph_dir, m.last_checkpoint_lsn);
 
         return m;
+    }
+
+    fn refuseOlderManifest(graph_dir: *const GraphDir, frontier: u64) error{DataCorruption} {
+        std.log.warn("graph-storage: a manifest of {s} is damaged, and the log does not show that it still holds everything after checkpoint LSN {d} of the other one; refusing to open what may be an older state", .{ graph_dir.path, frontier });
+        return error.DataCorruption;
     }
 
     /// SONNY-6599: truncate the WAL to `frontier` once the manifests that

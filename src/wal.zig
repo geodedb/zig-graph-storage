@@ -13,6 +13,11 @@ const GRAPH_IDENTITY_FILE = "graph.uuid";
 pub const WalConfig = struct {
     encryption_key: ?[32]u8 = null,
     create_identity_if_missing: bool = true,
+    /// The manifest `start_lsn` is from may not be the newest one. A log
+    /// numbered below it has lost its last number, so nothing says whether
+    /// later records were truncated: `error.WalTruncated` instead of an
+    /// anchor, which would hide it (SONNY-8470).
+    refuse_lost_number: bool = false,
 };
 
 pub const ReplayFailureKind = enum {
@@ -141,6 +146,7 @@ pub const WalManager = struct {
         errdefer inner.deinit();
 
         if (inner.currentLsn() < start_lsn) {
+            if (config.refuse_lost_number) return error.WalTruncated;
             try appendLsnAnchor(&inner, start_lsn);
         }
 
@@ -519,7 +525,10 @@ pub const WalManager = struct {
 
     /// Whether records after `frontier` were truncated from the log. The
     /// inner log numbers its records without gaps and keeps its last number
-    /// when a truncation empties it (SONNY-8470).
+    /// when a truncation empties it; `frontier` is of the same numbering
+    /// (`Checkpointer` takes it from `currentLsn`, and `init` raises the log
+    /// to one that recovery took from a record). A log that has lost its
+    /// last number is refused by `init` (`refuse_lost_number`) (SONNY-8470).
     pub fn truncatedPast(self: *WalManager, frontier: u64) !bool {
         var iter = try self.inner.iterator(0);
         defer iter.deinit();

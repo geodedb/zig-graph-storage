@@ -187,3 +187,61 @@ test "SONNY-8470: a damaged log record is an error also after a clean close" {
         for (0..6) |i| try testing.expect((try engine.getNode(first + i)) != null);
     }
 }
+
+/// Two checkpoints with a commit between them and, before the first, an
+/// aborted transaction whose log records were numbered but never written.
+/// Then the manifest of the second one is damaged.
+fn damagedNewestManifest(dir: []const u8, cfg: GraphConfig) !void {
+    const a = testing.allocator;
+    var newest: GraphDir.ManifestSlot = .a;
+    {
+        const engine = try GraphEngine.create(a, dir, uuid, cfg);
+        defer engine.close() catch {};
+        const first = try addNodes(engine, 300);
+        // Two are open, so the abort drops the records of the first one
+        // instead of logging how to undo them.
+        const txn = try engine.beginTxn();
+        const other = try engine.beginTxn();
+        for (0..300) |i| try engine.putNodeTxn(first + i, node(2), txn);
+        try engine.abortTxn(txn);
+        try engine.abortTxn(other);
+        try testing.expect(engine.wal.current_lsn > engine.wal.currentLsn());
+        try engine.checkpoint();
+        _ = try addNodes(engine, 1);
+        try engine.checkpoint();
+        try testing.expectEqual(@as(u64, 0), engine.wal.inner.file_end);
+        newest = engine.checkpointer.last_slot;
+    }
+    const path = try storePath(dir, if (newest == .a) "manifest.a" else "manifest.b");
+    defer a.free(path);
+    try flip(path, 60);
+}
+
+fn expectOlderStateRefused(dir: []const u8, cfg: GraphConfig) !void {
+    // Also the second time: the first may not leave anything that hides it.
+    for (0..2) |_| {
+        if (GraphEngine.open(testing.allocator, dir, uuid, cfg)) |engine| {
+            engine.close() catch {};
+            return error.TestExpectedError;
+        } else |err| try testing.expectEqual(error.DataCorruption, err);
+    }
+}
+
+test "SONNY-8470: an older manifest is not used when the log it needs was truncated, whatever was aborted before" {
+    var td = try test_support.TestDataDir.init(testing.allocator);
+    defer td.deinit();
+    try damagedNewestManifest(td.path, test_support.testConfig());
+    try expectOlderStateRefused(td.path, test_support.testConfig());
+}
+
+test "SONNY-8470: an older manifest is not used when the log has lost its last number" {
+    var td = try test_support.TestDataDir.init(testing.allocator);
+    defer td.deinit();
+    try damagedNewestManifest(td.path, test_support.testConfig());
+    // An emptied log has its number only in this file, which a crash right
+    // after the truncation leaves missing or stale.
+    const sidecar = try storePath(td.path, "wal/graph.wal.ckpt");
+    defer testing.allocator.free(sidecar);
+    try std.Io.Dir.cwd().deleteFile(io, sidecar);
+    try expectOlderStateRefused(td.path, test_support.testConfig());
+}
