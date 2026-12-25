@@ -289,7 +289,8 @@ const result = try backup.createBackup(&graph_dir, "/backups/graph.geob");
 ```
 
 The backup format is a self-contained archive containing manifests, all store
-files, label dictionary, and index catalog. When an encryption key is provided,
+files, label dictionary, and index catalog (`docs/format-spec.md`, section 6.5).
+When an encryption key is provided,
 the backup uses version 2 with an HMAC-SHA256 integrity tag.
 
 ### Restoring from backup
@@ -310,6 +311,28 @@ backup.setExpectedGraphUuid(graph_uuid);
 backup.enableLegacyV1Restore();
 try backup.restoreBackup("/backups/legacy-v1.geob", "/var/data/restored");
 ```
+
+#### Archives written before 0.4.34
+
+These archives lack the two files of the co-located incoming edges
+(`adj_in_remote.store`, `adj_in_dir.store`). `GraphEngine.open()` detects this
+after a restore: it logs a warning and rebuilds them from the outgoing edges,
+which hold every edge. This takes time in proportion to the number of edges. An
+interrupted rebuild starts again at the next open (`in_edges.rebuild` marks
+it), and a read-only open returns `IncomingEdgesMissing`: open the graph once
+for writing first.
+
+A graph that an older version restored from such an archive and has written to
+since holds only the incoming edges added after the restore, and nothing in its
+files shows that. Take a copy, then rebuild them once:
+
+```zig
+try engine.migrateColocateInEdges();
+try engine.checkpoint();
+```
+
+For a sharded graph, do this for each shard. Calling it on a graph that is
+complete changes nothing.
 
 **Important:** Always checkpoint before creating a backup to ensure the backup
 reflects the latest committed state.

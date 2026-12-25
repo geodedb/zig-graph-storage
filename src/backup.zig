@@ -43,21 +43,16 @@ pub const BACKUP_MAGIC: [4]u8 = .{ 'G', 'E', 'O', 'B' };
 pub const BACKUP_VERSION: u16 = 1;
 pub const BACKUP_VERSION_HMAC: u16 = 2;
 
-/// Files to include in a backup.
+/// Files to include in a backup: every store file, and the side files that
+/// nothing else holds. An open rebuilds the others (`propidx_*.btree` and
+/// `prop_rev.idx`) when they are missing.
 const BACKUP_FILES = [_][]const u8{
     "manifest.a",
     "manifest.b",
-    "nodes.store",
-    "adj_out.store",
-    "adj_in.store",
-    "props.store",
-    "var.store",
-    "free.store",
-    "labels.dict",
-    "labels.idx",
-    "props.idx",
-    "edges.idx",
-};
+    @import("label_dict.zig").FILE_NAME,
+    @import("index_catalog.zig").FILE_NAME,
+    @import("ordered_property_index.zig").SNAPSHOT_FILE_NAME,
+} ++ @import("file_manager.zig").FILE_NAMES;
 
 /// Optional files that may or may not exist.
 const OPTIONAL_BACKUP_FILES = [_][]const u8{

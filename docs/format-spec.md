@@ -671,16 +671,21 @@ Each file entry is serialized as:
 
 ### 6.5 Backed-Up Files
 
-Required files (always included if present):
+Every file of the graph directory is included if present, except those named
+below:
 
 - `manifest.a`, `manifest.b`
-- `nodes.store`, `adj_out.store`, `adj_in.store`
-- `props.store`, `var.store`, `free.store`
-- `labels.dict`
+- every store file: `nodes.store`, `adj_out.store`, `adj_in.store`,
+  `props.store`, `var.store`, `free.store`, `labels.idx`, `props.idx`,
+  `edges.idx`, `edges_exist.idx`, `adj_in_remote.store`, `adj_in_dir.store`
+- `labels.dict`, `props.catalog`, `ordered_propidx.snap`
 
-Optional files (included if present):
+Not included, because an open rebuilds them: `propidx_*.btree` and
+`prop_rev.idx`. The restore creates an empty log with the graph's identity.
 
-- `labels.idx`, `props.idx`, `edges.idx`
+Archives written before 0.4.34 lack `edges_exist.idx`, `adj_in_remote.store`
+and `adj_in_dir.store`. The first open of a graph restored from one rebuilds
+them from `adj_out.store`.
 
 ### 6.6 Integrity: Version 1 (CRC32)
 

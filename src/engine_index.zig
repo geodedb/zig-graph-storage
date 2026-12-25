@@ -298,12 +298,17 @@ pub fn migrateColocateInEdges(engine: *GraphEngine) !void {
     //     reset the in_dir free space to empty. Zeroing is logged so it is
     //     crash-durable with the rebuild.
     {
-        const txn = try engine.txn_manager.begin();
+        var txn = try engine.txn_manager.begin();
         errdefer engine.txn_manager.abort(txn) catch {};
-        const dir_pages = if (engine.file_manager.getPager(.in_dir)) |p| (p.pageCount() catch 0) else 0;
+        const dir_pages = if (engine.file_manager.getPager(.in_dir)) |p| try p.pageCount() else 0;
         var pg: u64 = 0;
         while (pg < dir_pages) : (pg += 1) {
             try engine.zeroPageLogged(txn, .in_dir, pg);
+            if (batchFillsPool(engine)) {
+                try engine.txn_manager.commit(txn);
+                try engine.checkpointLight();
+                txn = try engine.txn_manager.begin();
+            }
         }
         try engine.txn_manager.commit(txn);
     }
@@ -386,7 +391,7 @@ pub fn migrateColocateInEdges(engine: *GraphEngine) !void {
                     return;
                 };
                 self.in_batch += 1;
-                if (self.in_batch >= commit_batch) {
+                if (self.in_batch >= commit_batch or batchFillsPool(self.engine)) {
                     self.flush() catch |e| {
                         self.err = e;
                         return;
@@ -403,6 +408,12 @@ pub fn migrateColocateInEdges(engine: *GraphEngine) !void {
     };
     if (ctx.err) |e| return e;
     try engine.txn_manager.commit(ctx.txn);
+}
+
+/// Whether the open batch holds as many pages as it may: the pool refuses new
+/// pages before it is full of them (SONNY-8470).
+fn batchFillsPool(engine: *GraphEngine) bool {
+    return engine.buffer_pool.heldFrameCount() * 2 >= engine.buffer_pool.capacity;
 }
 
 /// Reset a free-space bitmap to "only page 0 reserved" (genuinely empty store).

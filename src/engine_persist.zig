@@ -6,6 +6,8 @@
 //! and free space rebuild from disk.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const graph_dir_mod = @import("graph_dir.zig");
 const scoped_file = @import("scoped_file.zig");
 const Allocator = std.mem.Allocator;
 
@@ -286,6 +288,53 @@ fn freeStoreTrailsManifest(engine: *GraphEngine) !bool {
     }
     return false;
 }
+
+/// Marks a rebuild of the incoming edges that has not ended.
+const IN_EDGES_MARKER = "in_edges.rebuild";
+
+fn inEdgesMarkerPath(engine: *GraphEngine) ![]u8 {
+    return std.fmt.allocPrint(engine.allocator, "{s}/{s}", .{ engine.graph_dir.path, IN_EDGES_MARKER });
+}
+
+/// True when the manifest counts pages in a store of the incoming edges whose
+/// file is empty: a backup from before SONNY-8470 does not hold the two files.
+pub fn incomingEdgesMissing(engine: *GraphEngine) !bool {
+    const path = try inEdgesMarkerPath(engine);
+    defer engine.allocator.free(path);
+    if (std.Io.Dir.cwd().access(std.Io.Threaded.global_single_threaded.io(), path, .{})) |_| {
+        return true;
+    } else |err| if (err != error.FileNotFound) return err;
+    const stores = [_]struct { fid: types.FileId, pages: u64 }{
+        .{ .fid = .in_idx, .pages = engine.manifest.in_idx_pages },
+        .{ .fid = .in_dir, .pages = engine.manifest.in_dir_pages },
+    };
+    for (stores) |s| {
+        const pager = engine.file_manager.getPager(s.fid) orelse return error.StorePagerUnavailable;
+        if (s.pages != 0 and try pager.pageCount() == 0) return true;
+    }
+    return false;
+}
+
+/// Rebuild the incoming edges from the outgoing ones, which hold every edge.
+/// The marker makes the next open do it again when this one does not end.
+pub fn rebuildIncomingEdges(engine: *GraphEngine) !void {
+    if (engine.read_only) return error.IncomingEdgesMissing;
+    std.log.warn("graph-storage: {s} lacks its incoming edges; rebuilding them from the outgoing ones (SONNY-8470)", .{engine.graph_dir.path});
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const cwd = std.Io.Dir.cwd();
+    const path = try inEdgesMarkerPath(engine);
+    defer engine.allocator.free(path);
+    (try cwd.createFile(io, path, .{ .permissions = std.Io.File.Permissions.fromMode(0o600) })).close(io);
+    try graph_dir_mod.syncParent(path);
+    try engine.migrateColocateInEdges();
+    try engine.checkpoint();
+    if (builtin.is_test and test_crash_in_edges) return error.TestCrashInjected;
+    try cwd.deleteFile(io, path);
+    try graph_dir_mod.syncParent(path);
+}
+
+/// TEST-ONLY: stop `rebuildIncomingEdges` before it ends.
+pub var test_crash_in_edges: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
 
 /// Rebuild free space bitmaps by scanning on-disk file sizes.
 /// Called during open() after initSubsystems so that pages written in a

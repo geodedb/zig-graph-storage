@@ -810,9 +810,13 @@ pub const GraphEngine = struct {
             self.tail_affected_pages = buf;
         }
 
+        const rebuild_in_edges = try engine_persist.incomingEdgesMissing(self);
         if (recovery.applied_committed_pages) {
             try self.rebuildFreeSpaceFromDisk();
             try self.saveFreeStore();
+        } else if (rebuild_in_edges) {
+            // free.store describes pages that are not there.
+            try self.rebuildFreeSpaceFromDisk();
         } else {
             const loaded_free_store = try self.loadFreeStore();
             if (!loaded_free_store) {
@@ -934,6 +938,17 @@ pub const GraphEngine = struct {
         self.buffer_pool.setThreadPool(self.thread_pool);
         self.persistence_dirty.store(sealed_now, .release);
 
+        if (rebuild_in_edges) {
+            errdefer {
+                if (self.submitter_slot) |idx| self.thread_pool.releaseSubmitter(idx);
+                if (self.owned_thread_pool != null) {
+                    self.thread_pool.shutdown(.drain, 5 * std.time.ns_per_s) catch {};
+                    self.thread_pool.deinit();
+                }
+                if (self.tail_affected_pages) |pages| allocator.free(pages);
+            }
+            try engine_persist.rebuildIncomingEdges(self);
+        }
         return self;
     }
 
@@ -3775,6 +3790,7 @@ test {
     _ = @import("engine_test.zig");
     _ = @import("sonny8470_test.zig");
     _ = @import("sonny8470_durability_test.zig");
+    _ = @import("sonny8470_backup_test.zig");
     _ = @import("engine_scrub.zig");
     _ = @import("engine_edge_props.zig");
     _ = @import("engine_integrity.zig");
