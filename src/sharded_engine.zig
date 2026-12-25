@@ -401,12 +401,14 @@ pub const ShardedGraphEngine = struct {
         // crash-safe: a crash before the stamp re-runs cleanly; a crash after it
         // skips (the rebuilt pages are durable). adj_out is never mutated.
         if (self.shard_manifest.layout_version < shard_manifest_mod.CURRENT_LAYOUT_VERSION and !self.shards[0].read_only) {
-            for (self.shards) |eng| {
+            for (self.shards, 0..) |eng, s| {
                 try eng.migrateColocateInEdges();
                 // Durable per shard before we stamp: flush rebuilt pages +
                 // truncate WAL so a crash after the stamp finds them on disk.
                 try eng.checkpoint();
+                if (s == 0) try shard_manifest_mod.faultPoint(.first_shard);
             }
+            try shard_manifest_mod.faultPoint(.all_shards);
             self.shard_manifest.layout_version = shard_manifest_mod.CURRENT_LAYOUT_VERSION;
             try shard_manifest_mod.writeToDir(self.allocator, self.graph_root, self.shard_manifest);
         }

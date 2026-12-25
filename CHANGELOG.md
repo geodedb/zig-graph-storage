@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With a damaged manifest, the other one is not used either when the log has lost its last number (a crash right after a checkpoint emptied it) and cannot show that it covers what follows; the open returns `DataCorruption` (SONNY-8470).
 - `createBackup` writes to `<path>.tmp` and renames it once it is complete and synced, then syncs the directory; a failed or interrupted backup leaves the previous one at that path (SONNY-8470).
 - Creating a graph syncs every directory it creates on the way to the graph's own (SONNY-8470).
+- `shard_manifest.json` is written to `shard_manifest.json.tmp`, synced and renamed, and the directory is synced (SONNY-8470).
 
 ## [0.4.33] - 2026-12-21
 

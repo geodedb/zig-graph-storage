@@ -31,6 +31,7 @@ const test_support = graph_storage.test_support;
 const ShardedGraphEngine = graph_storage.ShardedGraphEngine;
 const shard_count = graph_storage.shard_count;
 const shard_manifest = graph_storage.shard_manifest;
+const graph_dir = graph_storage.graph_dir;
 
 const REL_A: u32 = 1;
 const REL_B: u32 = 2;
@@ -350,6 +351,57 @@ test "migration: crash mid-migration (drop + reopen) completes correctly, no dup
         const in_edges = try collectIn(eng, nodes[d], null, testing.allocator);
         defer testing.allocator.free(in_edges);
         try testing.expectEqual(expected, in_edges.len);
+    }
+}
+
+test "SONNY-8470: a migration interrupted at any step leaves a graph that opens and completes it" {
+    const alloc = testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var td = try test_support.TestDataDir.init(alloc);
+    defer td.deinit();
+    defer shard_manifest.test_fault = null;
+    const uuid = [_]u8{0xB6} ** 16;
+
+    var nodes: [shard_count.SHARD_COUNT]u64 = undefined;
+    var edges: [shard_count.SHARD_COUNT * 3]EdgeRec = undefined;
+    {
+        var eng = try ShardedGraphEngine.create(alloc, td.path, uuid, test_support.testConfig());
+        errdefer eng.close() catch {};
+        try buildColocatedGraph(eng, &nodes, &edges);
+        try eng.close();
+    }
+    const root = try graphRoot(alloc, td.path, uuid);
+    defer alloc.free(root);
+    const tmp_path = try std.fmt.allocPrint(alloc, "{s}/shard_manifest.json.tmp", .{root});
+    defer alloc.free(tmp_path);
+
+    for (std.enums.values(shard_manifest.MigrationStep)) |step| {
+        errdefer std.debug.print("step: {t}\n", .{step});
+        try simulateLegacyLayout(alloc, root);
+        const syncs = graph_dir.test_dir_syncs;
+
+        shard_manifest.test_fault = step;
+        try testing.expectError(error.TestCrashInjected, ShardedGraphEngine.open(alloc, td.path, uuid, test_support.testConfig()));
+        shard_manifest.test_fault = null;
+        // Old or new, but whole.
+        const left = try shard_manifest.readFromDir(alloc, root);
+        try testing.expectEqual(@as(u32, @intFromBool(step == .manifest_renamed)), left.layout_version);
+
+        var eng = try ShardedGraphEngine.open(alloc, td.path, uuid, test_support.testConfig());
+        defer eng.close() catch {};
+        for (edges) |er| try testing.expect(try hasInEdge(eng, er.to, er.id, er.from));
+        for ([_]usize{ 0, 5, 10 }) |d| {
+            var expected: usize = 0;
+            for (edges) |er| expected += @intFromBool(er.to == nodes[d]);
+            const in_edges = try collectIn(eng, nodes[d], null, alloc);
+            defer alloc.free(in_edges);
+            try testing.expectEqual(expected, in_edges.len);
+        }
+        try testing.expectEqual(shard_manifest.CURRENT_LAYOUT_VERSION, (try shard_manifest.readFromDir(alloc, root)).layout_version);
+        if (step != .manifest_renamed) {
+            try testing.expect(graph_dir.test_dir_syncs > syncs);
+            try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, tmp_path, .{}));
+        }
     }
 }
 

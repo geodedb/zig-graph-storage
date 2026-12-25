@@ -6,8 +6,10 @@
 //! detected at open), and the per-shard derived UUIDs.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const shard_count_mod = @import("shard_count.zig");
+const graph_dir = @import("graph_dir.zig");
 
 pub const SHARD_MANIFEST_VERSION: u32 = 1;
 
@@ -40,6 +42,32 @@ pub const ShardManifest = struct {
 };
 
 const FILE_NAME = "shard_manifest.json";
+
+/// TEST-ONLY crash points of the open-time layout migration
+/// (`ShardedGraphEngine.open`), in the order they are passed. A test sets
+/// `test_fault`; the open then stops with `error.TestCrashInjected` right after
+/// the named step. `void` outside test builds.
+pub const MigrationStep = enum {
+    /// The first shard's pages are rebuilt and checkpointed, the others' not.
+    first_shard,
+    /// All shards are, and the manifest still names the old layout.
+    all_shards,
+    /// The new manifest's file exists and is empty.
+    manifest_created,
+    /// It is written, not synced.
+    manifest_written,
+    /// It is synced.
+    manifest_synced,
+    /// It has the manifest's name; the directory is not synced.
+    manifest_renamed,
+};
+
+pub var test_fault: if (builtin.is_test) ?MigrationStep else void = if (builtin.is_test) null else {};
+
+pub fn faultPoint(step: MigrationStep) error{TestCrashInjected}!void {
+    if (comptime !builtin.is_test) return;
+    if (test_fault == step) return error.TestCrashInjected;
+}
 
 pub fn writeToDir(allocator: Allocator, dir_path: []const u8, manifest: ShardManifest) !void {
     const file_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir_path, FILE_NAME });
@@ -87,13 +115,26 @@ pub fn writeToDir(allocator: Allocator, dir_path: []const u8, manifest: ShardMan
     }
     try buf.appendSlice(allocator, "]}");
 
+    // Written beside the old one, which stays whole until the rename: without
+    // this file the graph cannot be opened (SONNY-8470).
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{file_path});
+    defer allocator.free(tmp_path);
     const io = std.Io.Threaded.global_single_threaded.io();
-    const file = try std.Io.Dir.cwd().createFile(io, file_path, .{
-        .permissions = std.Io.File.Permissions.fromMode(0o600),
-    });
-    defer file.close(io);
-    try file.writePositionalAll(io, buf.items, 0);
-    try file.sync(io);
+    const cwd = std.Io.Dir.cwd();
+    {
+        const file = try cwd.createFile(io, tmp_path, .{
+            .permissions = std.Io.File.Permissions.fromMode(0o600),
+        });
+        defer file.close(io);
+        try faultPoint(.manifest_created);
+        try file.writePositionalAll(io, buf.items, 0);
+        try faultPoint(.manifest_written);
+        try file.sync(io);
+        try faultPoint(.manifest_synced);
+    }
+    try cwd.rename(tmp_path, cwd, file_path, io);
+    try faultPoint(.manifest_renamed);
+    try graph_dir.syncParent(file_path);
 }
 
 pub fn readFromDir(allocator: Allocator, dir_path: []const u8) !ShardManifest {
