@@ -9,6 +9,15 @@ const file_manager = @import("file_manager.zig");
 const Allocator = std.mem.Allocator;
 const FileId = types.FileId;
 
+/// Sync the directory that holds `path`, so that its entry is durable.
+pub fn syncParent(path: []const u8) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    // `.iterate`: a real O_RDONLY fd; an O_PATH one cannot be synced.
+    var dir = try std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(path) orelse ".", .{ .iterate = true });
+    defer dir.close(io);
+    try (std.Io.File{ .handle = dir.handle, .flags = .{ .nonblocking = false } }).sync(io);
+}
+
 pub const GraphDir = struct {
     allocator: Allocator,
     path: []const u8, // owned path to graph directory

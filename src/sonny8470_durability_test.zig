@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const GraphEngine = @import("engine.zig").GraphEngine;
 const GraphDir = @import("graph_dir.zig").GraphDir;
+const Backup = @import("backup.zig").Backup;
 const GraphConfig = @import("config.zig").GraphConfig;
 const NodeRec = @import("node.zig").NodeRec;
 const test_support = @import("testing_support.zig");
@@ -244,4 +245,39 @@ test "SONNY-8470: an older manifest is not used when the log has lost its last n
     defer testing.allocator.free(sidecar);
     try std.Io.Dir.cwd().deleteFile(io, sidecar);
     try expectOlderStateRefused(td.path, test_support.testConfig());
+}
+
+test "SONNY-8470: a backup that fails leaves the previous one at its path" {
+    const a = testing.allocator;
+    var td = try test_support.TestDataDir.init(a);
+    defer td.deinit();
+    try (try GraphEngine.create(a, td.path, uuid, test_support.testConfig())).close();
+    var gd = try GraphDir.open(a, td.path, uuid);
+    defer gd.deinit();
+    const out = try std.fmt.allocPrint(a, "{s}/graph.backup", .{td.path});
+    defer a.free(out);
+
+    var backup = Backup.init(a);
+    defer backup.deinit();
+    _ = try backup.createBackup(&gd, out);
+    const before = try std.Io.Dir.cwd().readFileAlloc(io, out, a, .unlimited);
+    defer a.free(before);
+
+    // The last file of the archive cannot be read: a directory.
+    const last = try storePath(td.path, "indexes/catalog.bin");
+    defer a.free(last);
+    std.Io.Dir.cwd().deleteFile(io, last) catch |err| if (err != error.FileNotFound) return err;
+    try std.Io.Dir.cwd().createDirPath(io, last);
+    try testing.expect(std.meta.isError(backup.createBackup(&gd, out)));
+
+    const after = try std.Io.Dir.cwd().readFileAlloc(io, out, a, .unlimited);
+    defer a.free(after);
+    try testing.expectEqualSlices(u8, before, after);
+    // Nothing else is left behind.
+    const tmp = try std.fmt.allocPrint(a, "{s}.tmp", .{out});
+    defer a.free(tmp);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, tmp, .{}));
+
+    try std.Io.Dir.cwd().deleteDir(io, last);
+    _ = try backup.createBackup(&gd, out);
 }

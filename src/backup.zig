@@ -168,8 +168,27 @@ pub const Backup = struct {
     /// Create a backup of a graph directory.
     /// The backup is a simple archive: header + file entries.
     /// When encryption_key is set, uses version 2 with HMAC-SHA256 tag.
+    ///
+    /// It is written to `<output_path>.tmp` and renamed when it is complete
+    /// and durable: until then a backup that is already at `output_path`
+    /// stays, also when this one fails (SONNY-8470).
     pub fn createBackup(self: *Backup, graph_dir: *const GraphDir, output_path: []const u8) !BackupResult {
-        const out_file = try std.Io.Dir.cwd().createFile(std.Io.Threaded.global_single_threaded.io(), output_path, .{ .permissions = std.Io.File.Permissions.fromMode(owner_only_file_mode) });
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const cwd = std.Io.Dir.cwd();
+        const tmp_path = try std.fmt.allocPrint(self.allocator, "{s}.tmp", .{output_path});
+        defer self.allocator.free(tmp_path);
+        // A backup that was interrupted can have left one.
+        cwd.deleteFile(io, tmp_path) catch |err| if (err != error.FileNotFound) return err;
+        errdefer cwd.deleteFile(io, tmp_path) catch {};
+
+        const result = try self.writeArchive(graph_dir, tmp_path);
+        try cwd.rename(tmp_path, cwd, output_path, io);
+        try graph_dir_mod.syncParent(output_path);
+        return result;
+    }
+
+    fn writeArchive(self: *Backup, graph_dir: *const GraphDir, output_path: []const u8) !BackupResult {
+        const out_file = try std.Io.Dir.cwd().createFile(std.Io.Threaded.global_single_threaded.io(), output_path, .{ .permissions = std.Io.File.Permissions.fromMode(owner_only_file_mode), .exclusive = true });
         defer out_file.close(std.Io.Threaded.global_single_threaded.io());
 
         const version: u16 = if (self.encryption_key != null) BACKUP_VERSION_HMAC else BACKUP_VERSION;
