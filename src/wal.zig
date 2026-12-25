@@ -18,6 +18,8 @@ pub const WalConfig = struct {
 pub const ReplayFailureKind = enum {
     deserialize_failed,
     checksum_mismatch,
+    /// The log library cannot read it: damaged or not decryptable.
+    unreadable,
 };
 
 pub const ReplayFailure = struct {
@@ -378,6 +380,26 @@ pub const WalManager = struct {
         return try self.inner.append(bytes);
     }
 
+    /// The wal library's iterator ends at a record it cannot read as it does
+    /// at the end of the log, and its open does not read the whole log after
+    /// a clean close. A scan therefore checks that it has read the last
+    /// record (SONNY-8470).
+    const ScanEnd = struct {
+        wal: *WalManager,
+        /// The log's last record when the scan began.
+        last: u64,
+        /// The last record the scan has read.
+        read: u64 = 0,
+
+        fn check(self: ScanEnd) error{WalCorrupted}!void {
+            if (self.wal.inner.file_end != 0 and self.read < self.last) return error.WalCorrupted;
+        }
+    };
+
+    fn scanEnd(self: *WalManager) ScanEnd {
+        return .{ .wal = self, .last = self.currentLsn() };
+    }
+
     /// Read all WAL records with LSN >= start_lsn by iterating over the
     /// external library's log. Caller owns the returned slice and each
     /// record's payload.
@@ -390,12 +412,14 @@ pub const WalManager = struct {
 
         // Scan the whole inner log: whether a record is at or after start_lsn
         // depends on both numberings (see isAtOrAfter, SONNY-6424).
+        var end = self.scanEnd();
         var iter = try self.inner.iterator(0);
         defer iter.deinit();
 
         while (try iter.next()) |entry_val| {
             var entry = entry_val;
             defer entry.deinit();
+            end.read = entry.lsn;
 
             const result = WalRecord.deserialize(allocator, entry.payload) catch continue;
 
@@ -406,6 +430,7 @@ pub const WalManager = struct {
             }
         }
 
+        try end.check();
         return all_records.toOwnedSlice(allocator);
     }
 
@@ -419,12 +444,14 @@ pub const WalManager = struct {
         ctx: anytype,
         comptime callback: fn (@TypeOf(ctx), *const WalRecord) anyerror!void,
     ) !void {
+        var end = self.scanEnd();
         var iter = try self.inner.iterator(0); // see isAtOrAfter (SONNY-6424)
         defer iter.deinit();
 
         while (try iter.next()) |entry_val| {
             var entry = entry_val;
             defer entry.deinit();
+            end.read = entry.lsn;
 
             const result = WalRecord.deserialize(allocator, entry.payload) catch continue;
             defer result.record.deinit(allocator);
@@ -433,6 +460,7 @@ pub const WalManager = struct {
                 try callback(ctx, &result.record);
             }
         }
+        try end.check();
     }
 
     /// Strict WAL streaming variant used by recovery and verify.
@@ -450,12 +478,14 @@ pub const WalManager = struct {
 
         // Scan the whole inner log; see isAtOrAfter (SONNY-6424). Records
         // before start_lsn are only validated as far as needed to place them.
+        var end = self.scanEnd();
         var iter = try self.inner.iterator(0);
         defer iter.deinit();
 
         while (try iter.next()) |entry_val| {
             var entry = entry_val;
             defer entry.deinit();
+            end.read = entry.lsn;
 
             const result = WalRecord.deserialize(allocator, entry.payload) catch {
                 // An undecodable record whose inner LSN is before the
@@ -481,6 +511,10 @@ pub const WalManager = struct {
 
             try callback(ctx, &result.record);
         }
+        end.check() catch |err| {
+            failure.* = .{ .lsn = end.read + 1, .kind = .unreadable };
+            return err;
+        };
     }
 
     /// Whether records after `frontier` were truncated from the log. The
@@ -494,6 +528,7 @@ pub const WalManager = struct {
             defer entry.deinit();
             return entry.lsn > frontier +| 1;
         }
+        try self.scanEnd().check();
         return self.inner.currentLsn() > frontier;
     }
 
@@ -512,11 +547,13 @@ pub const WalManager = struct {
     /// Scan the whole inner log once (every LSN) and summarise it.
     pub fn contents(self: *WalManager, allocator: Allocator) !Contents {
         var out = Contents{};
+        var end = self.scanEnd();
         var iter = try self.inner.iterator(0);
         defer iter.deinit();
         while (try iter.next()) |entry_val| {
             var entry = entry_val;
             defer entry.deinit();
+            end.read = entry.lsn;
             out.records += 1;
             const result = WalRecord.deserialize(allocator, entry.payload) catch {
                 out.undecodable = true;
@@ -528,6 +565,7 @@ pub const WalManager = struct {
                 else => {},
             }
         }
+        try end.check();
         return out;
     }
 

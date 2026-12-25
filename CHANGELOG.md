@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Memory ownership and durability on error paths of the checkpoint, the log, the parallel flush, backup, restore and the indexes (SONNY-8470).
 - After a failed store sync `beginTxn`, every write, `commitTxn` and the checkpoints return `StoreSyncFailed` until the engine is opened again. Pages whose last write may be lost stay in the buffer pool; a read of one that had left it returns `StoreSyncFailed` (SONNY-8470).
+- Recovery reads the log to its last record or returns `WalCorrupted`; it no longer takes a damaged record for the end of the log after a clean close (SONNY-8470).
 
 ## [0.4.33] - 2026-12-21
 

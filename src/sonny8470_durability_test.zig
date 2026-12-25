@@ -7,11 +7,13 @@
 const std = @import("std");
 const testing = std.testing;
 const GraphEngine = @import("engine.zig").GraphEngine;
+const GraphDir = @import("graph_dir.zig").GraphDir;
 const GraphConfig = @import("config.zig").GraphConfig;
 const NodeRec = @import("node.zig").NodeRec;
 const test_support = @import("testing_support.zig");
 
 const uuid = [_]u8{0x85} ** 16;
+const io = std.Io.Threaded.global_single_threaded.io();
 
 fn node(stamp: u64) NodeRec {
     return test_support.emptyNode(stamp);
@@ -82,7 +84,6 @@ test "SONNY-8470: a transaction that is open when a store sync fails cannot comm
 }
 
 test "SONNY-8470: after a failed store sync a read never returns the bytes from before the lost write" {
-    const io = std.Io.Threaded.global_single_threaded.io();
     const a = testing.allocator;
     const count = 3000;
     var cfg: GraphConfig = test_support.testConfig();
@@ -128,5 +129,61 @@ test "SONNY-8470: after a failed store sync a read never returns the bytes from 
             try testing.expect(evicted_before);
             try testing.expectEqual(error.StoreSyncFailed, err);
         }
+    }
+}
+
+/// The path of a file in the store's directory.
+fn storePath(dir: []const u8, name: []const u8) ![]u8 {
+    var gd = try GraphDir.open(testing.allocator, dir, uuid);
+    defer gd.deinit();
+    return std.fmt.allocPrint(testing.allocator, "{s}/{s}", .{ gd.path, name });
+}
+
+fn flip(path: []const u8, at: u64) !void {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    var b: [1]u8 = undefined;
+    try testing.expectEqual(@as(usize, 1), try file.readPositionalAll(io, &b, at));
+    b[0] ^= 0x10;
+    try file.writePositionalAll(io, &b, at);
+}
+
+test "SONNY-8470: a damaged log record is an error also after a clean close" {
+    const a = testing.allocator;
+    for ([_]?[32]u8{ null, @splat(7) }) |key| {
+        var cfg = test_support.testConfig();
+        cfg.encryption_key = key;
+        var td = try test_support.TestDataDir.init(a);
+        defer td.deinit();
+        var first: u64 = 0;
+        {
+            const engine = try GraphEngine.create(a, td.path, uuid, cfg);
+            first = try addNodes(engine, 1);
+            for (0..5) |_| _ = try addNodes(engine, 1);
+            // The close fails its checkpoint, so the log keeps the commits,
+            // and leaves the sidecar that lets the next open skip the scan.
+            engine.file_manager.test_fail_sync = true;
+            try testing.expectError(error.InputOutput, engine.close());
+        }
+        const path = try storePath(td.path, "wal/graph.wal");
+        defer a.free(path);
+        const log = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited);
+        defer a.free(log);
+        try testing.expect(log.len > 1000);
+        // The first record, and two in the middle.
+        for ([_]u64{ 30, log.len / 3, log.len / 2 }) |at| {
+            try flip(path, at);
+            if (GraphEngine.open(a, td.path, uuid, cfg)) |engine| {
+                engine.close() catch {};
+                return error.TestExpectedError;
+            } else |err| try testing.expectEqual(error.WalCorrupted, err);
+            try flip(path, at);
+            const now = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited);
+            defer a.free(now);
+            try testing.expectEqualSlices(u8, log, now);
+        }
+        const engine = try GraphEngine.open(a, td.path, uuid, cfg);
+        defer engine.close() catch {};
+        for (0..6) |i| try testing.expect((try engine.getNode(first + i)) != null);
     }
 }
