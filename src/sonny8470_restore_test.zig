@@ -10,7 +10,9 @@ const alloc = testing.allocator;
 const GraphEngine = @import("engine.zig").GraphEngine;
 const Backup = @import("backup.zig").Backup;
 const GraphConfig = @import("config.zig").GraphConfig;
-const GraphDir = @import("graph_dir.zig").GraphDir;
+const engine_undo = @import("engine_undo.zig");
+const graph_dir = @import("graph_dir.zig");
+const GraphDir = graph_dir.GraphDir;
 const test_support = @import("testing_support.zig");
 
 const uuid = [_]u8{0x87} ** 16;
@@ -281,4 +283,73 @@ test "SONNY-8470: a backup is refused while the log holds what the store files l
         try backup(dir, out, key);
         try testing.expectEqual(@as(usize, 1), try count(out_dir));
     }
+}
+
+test "SONNY-8470: the names in wal/ are durable after a create and a restore" {
+    var p = try Paths.init();
+    defer p.deinit();
+    graph_dir.test_wal_dir_syncs = 0;
+    try (try GraphEngine.create(alloc, try p.sub(&.{"src"}), uuid, test_support.testConfig())).close();
+    try testing.expect(graph_dir.test_wal_dir_syncs > 0);
+    const archive = try p.sub(&.{"g.geob"});
+    try backup(try p.graph("src"), archive, null);
+    graph_dir.test_wal_dir_syncs = 0;
+    graph_dir.test_dir_syncs = 0;
+    try restore(archive, try p.sub(&.{ "x", "y" }));
+    try testing.expectEqual(@as(usize, 1), graph_dir.test_wal_dir_syncs);
+    // The entries of x/ and x/y/.
+    try testing.expectEqual(@as(usize, 2), graph_dir.test_dir_syncs);
+}
+
+test "SONNY-8470: an interrupted restore leaves nothing that opens" {
+    var p = try Paths.init();
+    defer p.deinit();
+    const data = try p.sub(&.{"src"});
+    {
+        const eng = try GraphEngine.create(alloc, data, uuid, test_support.testConfig());
+        defer eng.close() catch {};
+        _ = try addNode(eng);
+    }
+    const archive = try p.sub(&.{"g.geob"});
+    try backup(try p.graph("src"), archive, null);
+    // Files are restored in the order of the archive: the first manifest comes
+    // after every store file.
+    const bytes = try cwd.readFileAlloc(io, archive, alloc, .unlimited);
+    defer alloc.free(bytes);
+    const first = std.mem.indexOf(u8, bytes, "manifest.").?;
+    try testing.expect(std.mem.indexOfPos(u8, bytes, first, ".store") == null);
+}
+
+test "SONNY-8470: an abort ends its transaction also when nothing can be logged" {
+    var p = try Paths.init();
+    defer p.deinit();
+    const data = try p.sub(&.{"src"});
+    var id: u64 = 0;
+    {
+        const eng = try GraphEngine.create(alloc, data, uuid, test_support.testConfig());
+        defer eng.close() catch {};
+        id = try addNode(eng);
+        for (0..3) |case| {
+            errdefer std.debug.print("case {d}\n", .{case});
+            const txn = try eng.beginTxn();
+            // With another one open, the abort undoes in memory only.
+            const other = if (case == 1) try eng.beginTxn() else null;
+            if (case != 2) try eng.putNodeTxn(id, test_support.emptyNode(2), txn);
+            eng.wal.test_fail_append = true;
+            if (case == 0) engine_undo.abortFailedWrite(eng, txn) else try eng.abortTxn(txn);
+            eng.wal.test_fail_append = false;
+            if (other) |o| try eng.abortTxn(o);
+            try testing.expectEqual(@as(usize, 0), eng.txn_manager.activeCount());
+            try testing.expectEqual(@as(u64, 1), (try eng.getNode(id)).?.txn_stamp);
+        }
+        const deferred = eng.metrics.checkpoints_deferred;
+        id = try addNode(eng);
+        try eng.checkpoint();
+        try testing.expectEqual(deferred, eng.metrics.checkpoints_deferred);
+        try testing.expectEqual(@as(u64, 0), eng.wal.inner.file_end);
+        id = try addNode(eng);
+    }
+    const eng = try GraphEngine.open(alloc, data, uuid, test_support.testConfig());
+    defer eng.close() catch {};
+    try testing.expect((try eng.getNode(id)) != null);
 }

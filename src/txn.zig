@@ -283,6 +283,22 @@ pub const TxnManager = struct {
         self.notifyEnded(txn_id);
     }
 
+    /// `abort` for a transaction whose writes are undone or never were in the
+    /// log as committed. If its ABORT record cannot be written, for example
+    /// because the disk is full, the transaction ends all the same: recovery
+    /// discards one without a COMMIT. Left open, it would keep every later
+    /// checkpoint from running. After a failed log sync nothing ends any more
+    /// (SONNY-8470).
+    pub fn abortUndone(self: *TxnManager, txn_id: u64) !void {
+        self.abort(txn_id) catch |err| {
+            if (self.wal.failed or !self.isActive(txn_id)) return err;
+            std.log.warn("graph-storage: the ABORT record of transaction {d} could not be written ({s}); it ends without one (SONNY-8470)", .{ txn_id, @errorName(err) });
+            _ = self.active_txns.remove(txn_id);
+            self.dropJournal(txn_id);
+            self.notifyEnded(txn_id);
+        };
+    }
+
     /// SONNY-6648: transactions that have begun and not ended.
     pub fn activeCount(self: *const TxnManager) usize {
         return self.active_txns.count();

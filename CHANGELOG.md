@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The rebuild of the co-located incoming edges works with a buffer pool of any size (SONNY-8470).
 - `createBackup` returns `CheckpointRequired`, and writes nothing, while the log holds records after the last checkpoint. With an encrypted log that is not empty it needs the graph's key (SONNY-8470).
 - Backups of more than 1 GiB can be restored and validated (SONNY-8470).
+- A lost manifest is treated like a damaged one. The entries of `wal/` are synced when a graph is created, opened or restored. An archive ends with the manifests, so that the result of an interrupted restore does not open (SONNY-8470).
+- An abort whose record cannot be written, for example because the disk is full, ends the transaction all the same; before, every later checkpoint was deferred (SONNY-8470).
 - A restore into a directory that holds a log returns `RestoreTargetHasLog` and changes nothing. An open checks in every case that the log continues the state of the store files and returns `DataCorruption` otherwise; before, it did so only with a damaged manifest (SONNY-8470).
 
 ## [0.4.33] - 2026-12-21

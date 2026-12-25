@@ -23,6 +23,19 @@ pub fn syncParent(path: []const u8) !void {
     if (builtin.is_test) test_dir_syncs += 1;
 }
 
+/// TEST-ONLY: how many times a `wal/` directory was synced.
+pub var test_wal_dir_syncs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
+
+/// Make the entries of a `wal/` directory durable. `dir` may be a handle that
+/// cannot be synced itself.
+pub fn syncWalDir(dir: std.Io.Dir) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var real = try dir.openDir(io, ".", .{ .iterate = true });
+    defer real.close(io);
+    try (std.Io.File{ .handle = real.handle, .flags = .{ .nonblocking = false } }).sync(io);
+    if (builtin.is_test) test_wal_dir_syncs += 1;
+}
+
 /// `createDirPath`, with the entry of every directory it creates made durable
 /// (SONNY-8470).
 pub fn createDirPathDurable(path: []const u8) !void {

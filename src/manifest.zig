@@ -476,7 +476,7 @@ pub const Manifest = struct {
 
     pub const Slots = struct {
         manifest: Manifest,
-        /// The other slot is damaged. It may have been the newer one: the
+        /// The other slot is damaged or lost. It may have been the newer one: the
         /// caller checks that the log still covers `manifest` (SONNY-8470).
         damaged: bool,
     };
@@ -502,7 +502,9 @@ pub const Manifest = struct {
             if (err == error.NoManifest and auth_failed) return error.EncryptionKeyMismatch;
             return err;
         };
-        return .{ .manifest = m, .damaged = damaged };
+        // The first checkpoint writes the second slot.
+        const lost = m.counter > 0 and (slots[0] == null or slots[1] == null);
+        return .{ .manifest = m, .damaged = damaged or lost };
     }
 
     /// Pick the manifest with the higher counter.

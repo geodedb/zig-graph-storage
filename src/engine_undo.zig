@@ -294,7 +294,7 @@ pub fn abort(engine: *GraphEngine, txn: u64) !void {
     var j = j_taken;
     defer engine.txn_manager.recycleJournal(j);
 
-    if (j.isEmpty()) return engine.txn_manager.abort(txn);
+    if (j.isEmpty()) return engine.txn_manager.abortUndone(txn);
     if (engine.abort_not_undone != null) {
         // Already failed closed: no inverse may be logged now.
         try engine.txn_manager.abort(txn);
@@ -330,7 +330,7 @@ pub fn abort(engine: *GraphEngine, txn: u64) !void {
                 return error.AbortNotUndone;
             };
         }
-        try engine.txn_manager.abort(txn);
+        try engine.txn_manager.abortUndone(txn);
         engine.metrics.txn_aborts_undone += 1;
         return;
     }
@@ -436,7 +436,7 @@ pub fn abortFailedWrite(engine: *GraphEngine, txn: u64) void {
             }
         }
     }
-    engine.txn_manager.abort(txn) catch {};
+    engine.txn_manager.abortUndone(txn) catch {};
 }
 
 /// SONNY-6657: whether `txn`'s abort may discard its pages. Its pages are

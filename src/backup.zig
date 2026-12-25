@@ -51,14 +51,13 @@ pub const BACKUP_VERSION_HMAC: u16 = 2;
 
 /// Files to include in a backup: every store file, and the side files that
 /// nothing else holds. An open rebuilds the others (`propidx_*.btree` and
-/// `prop_rev.idx`) when they are missing.
+/// `prop_rev.idx`) when they are missing. The manifests come last: without
+/// them the result of an interrupted restore does not open.
 const BACKUP_FILES = [_][]const u8{
-    "manifest.a",
-    "manifest.b",
     @import("label_dict.zig").FILE_NAME,
     @import("index_catalog.zig").FILE_NAME,
     @import("ordered_property_index.zig").SNAPSHOT_FILE_NAME,
-} ++ @import("file_manager.zig").FILE_NAMES;
+} ++ @import("file_manager.zig").FILE_NAMES ++ [_][]const u8{ "manifest.a", "manifest.b" };
 
 /// Optional files that may or may not exist.
 const OPTIONAL_BACKUP_FILES = [_][]const u8{
@@ -750,10 +749,11 @@ pub const Backup = struct {
             .exclusive = true,
             .permissions = std.Io.File.Permissions.fromMode(0o600),
         }) catch |err| switch (err) {
-            error.PathAlreadyExists => return,
+            error.PathAlreadyExists => return graph_dir_mod.syncWalDir(wal_dir),
             else => return err,
         };
         wal_file.close(io);
+        try graph_dir_mod.syncWalDir(wal_dir);
     }
 
     fn resolveExpectedGraphUuid(self: *const Backup, target_dir: []const u8) ![16]u8 {
@@ -889,7 +889,7 @@ fn archiveLayoutFromFileSize(file_size: usize, version: u16) !ArchiveLayout {
 
 fn ensureDirectoryMode(path: []const u8, mode: std.posix.mode_t) !void {
     const io = std.Io.Threaded.global_single_threaded.io();
-    try std.Io.Dir.cwd().createDirPath(io, path);
+    try graph_dir_mod.createDirPathDurable(path);
     var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
     defer dir.close(io);
     dir.setPermissions(io, std.Io.File.Permissions.fromMode(mode)) catch {};

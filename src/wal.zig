@@ -101,6 +101,8 @@ pub const WalManager = struct {
     dir_synced: bool = false,
     /// TEST-ONLY: every log sync fails. `void` outside test builds.
     test_fail_sync: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
+    /// TEST-ONLY: every append fails, as on a full disk.
+    test_fail_append: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 
     const Span = struct { off: usize, len: usize };
 
@@ -149,6 +151,8 @@ pub const WalManager = struct {
             if (config.refuse_lost_number) return error.WalTruncated;
             try appendLsnAnchor(&inner, start_lsn);
         }
+        // Without `graph.uuid` the graph does not open (SONNY-8470).
+        try @import("graph_dir.zig").syncWalDir(wal_dir);
 
         return WalManager{
             .allocator = allocator,
@@ -212,6 +216,7 @@ pub const WalManager = struct {
 
         const needed = record.serializedSize();
         if (self.failed) return error.WalSyncFailed;
+        if (builtin.is_test and self.test_fail_append) return error.NoSpaceLeft;
         errdefer self.restoreAppendPosition();
 
         // GAP-0900: when a batch is open for THIS record's txn, serialize

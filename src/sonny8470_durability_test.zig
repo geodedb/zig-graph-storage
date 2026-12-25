@@ -193,7 +193,7 @@ test "SONNY-8470: a damaged log record is an error also after a clean close" {
 /// Two checkpoints with a commit between them and, before the first, an
 /// aborted transaction whose log records were numbered but never written.
 /// Then the manifest of the second one is damaged.
-fn damagedNewestManifest(dir: []const u8, cfg: GraphConfig) !void {
+fn damagedNewestManifest(dir: []const u8, cfg: GraphConfig) !GraphDir.ManifestSlot {
     const a = testing.allocator;
     var newest: GraphDir.ManifestSlot = .a;
     {
@@ -217,6 +217,7 @@ fn damagedNewestManifest(dir: []const u8, cfg: GraphConfig) !void {
     const path = try storePath(dir, if (newest == .a) "manifest.a" else "manifest.b");
     defer a.free(path);
     try flip(path, 60);
+    return newest;
 }
 
 fn expectOlderStateRefused(dir: []const u8, cfg: GraphConfig) !void {
@@ -232,19 +233,31 @@ fn expectOlderStateRefused(dir: []const u8, cfg: GraphConfig) !void {
 test "SONNY-8470: an older manifest is not used when the log it needs was truncated, whatever was aborted before" {
     var td = try test_support.TestDataDir.init(testing.allocator);
     defer td.deinit();
-    try damagedNewestManifest(td.path, test_support.testConfig());
+    _ = try damagedNewestManifest(td.path, test_support.testConfig());
     try expectOlderStateRefused(td.path, test_support.testConfig());
 }
 
 test "SONNY-8470: an older manifest is not used when the log has lost its last number" {
     var td = try test_support.TestDataDir.init(testing.allocator);
     defer td.deinit();
-    try damagedNewestManifest(td.path, test_support.testConfig());
+    _ = try damagedNewestManifest(td.path, test_support.testConfig());
     // An emptied log has its number only in this file, which a crash right
     // after the truncation leaves missing or stale.
     const sidecar = try storePath(td.path, "wal/graph.wal.ckpt");
     defer testing.allocator.free(sidecar);
     try std.Io.Dir.cwd().deleteFile(io, sidecar);
+    try expectOlderStateRefused(td.path, test_support.testConfig());
+}
+
+test "SONNY-8470: a lost manifest is treated like a damaged one" {
+    var td = try test_support.TestDataDir.init(testing.allocator);
+    defer td.deinit();
+    const newest = try damagedNewestManifest(td.path, test_support.testConfig());
+    for ([_][]const u8{ if (newest == .a) "manifest.a" else "manifest.b", "wal/graph.wal.ckpt" }) |name| {
+        const path = try storePath(td.path, name);
+        defer testing.allocator.free(path);
+        try std.Io.Dir.cwd().deleteFile(io, path);
+    }
     try expectOlderStateRefused(td.path, test_support.testConfig());
 }
 
