@@ -7,7 +7,8 @@
 const std = @import("std");
 const testing = std.testing;
 const GraphEngine = @import("engine.zig").GraphEngine;
-const GraphDir = @import("graph_dir.zig").GraphDir;
+const graph_dir = @import("graph_dir.zig");
+const GraphDir = graph_dir.GraphDir;
 const Backup = @import("backup.zig").Backup;
 const GraphConfig = @import("config.zig").GraphConfig;
 const NodeRec = @import("node.zig").NodeRec;
@@ -280,4 +281,20 @@ test "SONNY-8470: a backup that fails leaves the previous one at its path" {
 
     try std.Io.Dir.cwd().deleteDir(io, last);
     _ = try backup.createBackup(&gd, out);
+}
+
+test "SONNY-8470: every directory a new graph creates is made durable" {
+    const a = testing.allocator;
+    var td = try test_support.TestDataDir.init(a);
+    defer td.deinit();
+    // Neither a/ nor a/b/ exists.
+    const dir = try std.fmt.allocPrint(a, "{s}/a/b", .{td.path});
+    defer a.free(dir);
+    graph_dir.test_dir_syncs = 0;
+    try (try GraphEngine.create(a, dir, uuid, test_support.testConfig())).close();
+    // graphs/, b/, a/ and the directory that holds a/; b/ again.
+    try testing.expectEqual(@as(usize, 5), graph_dir.test_dir_syncs);
+    graph_dir.test_dir_syncs = 0;
+    try (try GraphEngine.create(a, dir, [_]u8{0x86} ** 16, test_support.testConfig())).close();
+    try testing.expectEqual(@as(usize, 2), graph_dir.test_dir_syncs);
 }

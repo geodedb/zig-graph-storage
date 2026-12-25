@@ -14,6 +14,7 @@ const config_mod = @import("config.zig");
 const engine_mod = @import("engine.zig");
 const interface_mod = @import("interface.zig");
 const shard_count_mod = @import("shard_count.zig");
+const graph_dir_mod = @import("graph_dir.zig");
 const shard_manifest_mod = @import("shard_manifest.zig");
 const shard_uuid_mod = @import("shard_uuid.zig");
 const types = @import("types.zig");
@@ -204,8 +205,7 @@ pub const ShardedGraphEngine = struct {
         self.graph_root = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ data_dir, uuid_hex_buf[0..] });
         errdefer allocator.free(self.graph_root);
 
-        const io = std.Io.Threaded.global_single_threaded.io();
-        try std.Io.Dir.cwd().createDirPath(io, self.graph_root);
+        try graph_dir_mod.createDirPathDurable(self.graph_root);
 
         var per_shard: [SHARD_COUNT][16]u8 = undefined;
         for (&per_shard, 0..) |*u, s| {

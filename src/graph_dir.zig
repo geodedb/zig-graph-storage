@@ -3,11 +3,15 @@
 
 const std = @import("std");
 const scoped_file = @import("scoped_file.zig");
+const builtin = @import("builtin");
 const types = @import("types.zig");
 const file_manager = @import("file_manager.zig");
 
 const Allocator = std.mem.Allocator;
 const FileId = types.FileId;
+
+/// TEST-ONLY: how many directories were synced for the entry of a new one.
+pub var test_dir_syncs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
 
 /// Sync the directory that holds `path`, so that its entry is durable.
 pub fn syncParent(path: []const u8) !void {
@@ -16,6 +20,25 @@ pub fn syncParent(path: []const u8) !void {
     var dir = try std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(path) orelse ".", .{ .iterate = true });
     defer dir.close(io);
     try (std.Io.File{ .handle = dir.handle, .flags = .{ .nonblocking = false } }).sync(io);
+    if (builtin.is_test) test_dir_syncs += 1;
+}
+
+/// `createDirPath`, with the entry of every directory it creates made durable
+/// (SONNY-8470).
+pub fn createDirPathDurable(path: []const u8) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const cwd = std.Io.Dir.cwd();
+    cwd.access(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => {
+            if (std.fs.path.dirname(path)) |parent| try createDirPathDurable(parent);
+            cwd.createDir(io, path, .default_dir) catch |e| switch (e) {
+                error.PathAlreadyExists => {},
+                else => return e,
+            };
+            try syncParent(path);
+        },
+        else => return err,
+    };
 }
 
 pub const GraphDir = struct {
@@ -33,7 +56,9 @@ pub const GraphDir = struct {
         errdefer allocator.free(path);
 
         // Create directory (including parents) and restrict to owner-only access
-        try std.Io.Dir.cwd().createDirPath(std.Io.Threaded.global_single_threaded.io(), path);
+        try createDirPathDurable(path);
+        // `graphs/` can be there from an attempt whose sync failed.
+        try syncParent(std.fs.path.dirname(path).?);
         const io = std.Io.Threaded.global_single_threaded.io();
         {
             var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
@@ -258,7 +283,6 @@ test "formatUuidHex produces correct output" {
 }
 
 test "created store files have mode 0o600 and directory has mode 0o700" {
-    const builtin = @import("builtin");
     if (builtin.os.tag == .windows) return error.SkipZigTest;
 
     const allocator = std.testing.allocator;
