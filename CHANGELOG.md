@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `createBackup` writes to `<path>.tmp` and renames it once it is complete and synced, then syncs the directory; a failed or interrupted backup leaves the previous one at that path (SONNY-8470).
 - Creating a graph syncs every directory it creates on the way to the graph's own (SONNY-8470).
 - `shard_manifest.json` is written to `shard_manifest.json.tmp`, synced and renamed, and the directory is synced (SONNY-8470).
+- When `repairAdjTailEntries` fails after it changed an entry, the derived indexes are rebuilt at their next use and are not saved before; it returns `StoreSyncFailed` after a failed store sync, as every write does (SONNY-8470).
 
 ## [0.4.33] - 2026-12-21
 

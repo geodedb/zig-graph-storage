@@ -4,6 +4,7 @@
 //! Index rebuild and persistence helpers extracted from engine.zig.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const node_mod = @import("node.zig");
 const types = @import("types.zig");
@@ -227,6 +228,10 @@ pub fn rebuildEdgeIndex(engine: *GraphEngine) !void {
     // whatever out-adjacency the WAL restored determines the existence index
     // EXACTLY, so a crash can never leave it disagreeing with adjacency.
     engine.edge_exist_index.clear();
+    if (builtin.is_test) if (GraphEngine.test_fail_index_rebuild) {
+        GraphEngine.test_fail_index_rebuild = false;
+        return error.InputOutput;
+    };
 
     // PERF-0032: Pre-allocate edge_index based on manifest edge count.
     const estimated_edges: u32 = @intCast(@min(engine.manifest.next_edge_id, std.math.maxInt(u32)));

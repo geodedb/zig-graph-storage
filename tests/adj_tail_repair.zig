@@ -305,6 +305,67 @@ test "SONNY-6461: 8 KiB v1 chain blocks — lost rel_type and prop_head of entry
     }
 }
 
+test "SONNY-8470: a repair whose index rebuild fails leaves no incomplete index behind" {
+    const alloc = testing.allocator;
+    const uuid = [_]u8{0x76} ** 16;
+    const cfg = config(4096, true);
+    defer GraphEngine.test_fail_index_rebuild = false;
+
+    const After = enum { close, checkpoint, use, again, store_sync_failed };
+    for (std.enums.values(After)) |after| {
+        errdefer std.debug.print("after the failure: {t}\n", .{after});
+        var td = try test_support.TestDataDir.init(alloc);
+        defer td.deinit();
+        var want: std.ArrayList(Want) = .empty;
+        defer want.deinit(alloc);
+        var path: []u8 = undefined;
+        {
+            const eng = try GraphEngine.create(alloc, td.path, uuid, cfg);
+            defer eng.close() catch {};
+            path = try graphPath(alloc, eng);
+            const src = try newNode(eng);
+            for (0..120) |k| {
+                const d = try newNode(eng);
+                const eid = try eng.addEdgeColocatedWithPublicId(src, d, 9, d + 1);
+                try eng.setEdgeProperty(src, d, eid, "w", .{ .int = @intCast(k) });
+                try recordWant(eng, src, d, eid, @intCast(k), &want, alloc);
+            }
+            try eng.checkpoint();
+        }
+        defer alloc.free(path);
+        try testing.expect(try downgradeToLegacyEnvelope(alloc, path, 4096) > 0);
+        {
+            const eng = try GraphEngine.open(alloc, td.path, uuid, cfg);
+            var open = true;
+            defer if (open) eng.close() catch {};
+            try testing.expectEqual(@as(usize, 1), try countWrong(alloc, eng, want.items, false));
+            if (after == .store_sync_failed) {
+                eng.file_manager.sync_failed = true;
+                try testing.expectError(error.StoreSyncFailed, eng.repairAdjTailEntries(alloc));
+                continue;
+            }
+            GraphEngine.test_fail_index_rebuild = true;
+            try testing.expectError(error.InputOutput, eng.repairAdjTailEntries(alloc));
+            switch (after) {
+                .close, .store_sync_failed => {},
+                .checkpoint => try eng.checkpoint(),
+                .use => try testing.expectEqual(@as(usize, 0), try countWrong(alloc, eng, want.items, true)),
+                .again => {
+                    var report = try eng.repairAdjTailEntries(alloc);
+                    defer report.deinit(alloc);
+                    try testing.expectEqual(@as(u64, 0), report.repaired);
+                    try testing.expectEqual(@as(usize, 0), try countWrong(alloc, eng, want.items, true));
+                },
+            }
+            open = false;
+            try eng.close();
+        }
+        const eng = try GraphEngine.open(alloc, td.path, uuid, cfg);
+        defer eng.close() catch {};
+        try testing.expectEqual(@as(usize, 0), try countWrong(alloc, eng, want.items, true));
+    }
+}
+
 test "SONNY-6461: an entry whose mirror lost the same bytes is reported, never guessed" {
     const alloc = testing.allocator;
     var td = try test_support.TestDataDir.init(alloc);

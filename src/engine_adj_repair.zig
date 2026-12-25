@@ -112,7 +112,7 @@ pub fn repairAdjTailEntries(engine: *GraphEngine, allocator: Allocator) anyerror
     errdefer report.unrepairable.deinit(allocator);
     if (engine.config.encryption_key == null) return report;
     report.encrypted = true;
-    if (engine.read_only) return error.ReadOnlyMode;
+    try engine.ensureWritable();
     // The derived edge indexes are rebuilt below when an outgoing entry
     // changes; materialize them first so the rebuild is the final state.
     try engine.ensureDerivedHydrated();
@@ -127,6 +127,7 @@ pub fn repairAdjTailEntries(engine: *GraphEngine, allocator: Allocator) anyerror
     errdefer if (txn_open) engine.txn_manager.abort(txn) catch {};
     var in_batch: u32 = 0;
     var out_changed = false;
+    errdefer if (out_changed) engine.discardDerivedIndexes();
 
     for (candidates.items) |c| {
         const lost_from = c.loc.tail_lost_from.?;
@@ -167,6 +168,7 @@ pub fn repairAdjTailEntries(engine: *GraphEngine, allocator: Allocator) anyerror
             continue;
         };
         const store = storeFor(engine, c.file);
+        if (c.file == .adj_out) out_changed = true;
         try store.rewriteChainEntry(c.loc.page, c.loc.slot, fmt, restored);
         try engine.logPagePublic(txn, c.file, c.loc.page);
         if (c.file == .adj_out) {
@@ -175,7 +177,6 @@ pub fn repairAdjTailEntries(engine: *GraphEngine, allocator: Allocator) anyerror
             // tail-affected node set, so a crash before the next checkpoint
             // re-derives this node's edges from the repaired entry.
             try engine.logPagePublic(txn, .nodes, c.owner / engine.node_store.nodes_per_page);
-            out_changed = true;
         }
         report.repaired += 1;
         in_batch += 1;

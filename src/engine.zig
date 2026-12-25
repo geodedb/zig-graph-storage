@@ -350,6 +350,9 @@ pub const GraphEngine = struct {
     /// Test/observability: number of times the materialize BODY actually ran.
     /// MUST be exactly 1 across any number of concurrent first-accesses.
     derived_materialize_runs: u32 = 0,
+    /// The snapshots on disk do not follow from the stores either: the next
+    /// hydration rebuilds (`discardDerivedIndexes`, SONNY-8470).
+    derived_rebuild_required: bool = false,
 
     /// GAP warm-reopen P2: TRUE when the invariant "every gated derived
     /// snapshot (label/prop/edge/edge-exist) whose dirty flag is FALSE is
@@ -440,6 +443,7 @@ pub const GraphEngine = struct {
         self.rev_map_pending = .empty;
         self.rev_map_pending_lost = false;
         self.rev_map_pending_cap = 1 << 16;
+        self.derived_rebuild_required = false;
         if (builtin.is_test) self.test_abort_crash_after = null;
         if (builtin.is_test) self.test_discard_crash_at = null;
         self.txn_counts_at_begin = .{};
@@ -613,6 +617,7 @@ pub const GraphEngine = struct {
         self.rev_map_pending = .empty;
         self.rev_map_pending_lost = false;
         self.rev_map_pending_cap = 1 << 16;
+        self.derived_rebuild_required = false;
         if (builtin.is_test) self.test_abort_crash_after = null;
         if (builtin.is_test) self.test_discard_crash_at = null;
         self.txn_counts_at_begin = .{};
@@ -997,7 +1002,7 @@ pub const GraphEngine = struct {
         self.metrics.index_rebuild_progress = 10000;
     }
 
-    fn ensureWritable(self: *const GraphEngine) !void {
+    pub fn ensureWritable(self: *const GraphEngine) !void {
         if (self.read_only) return error.ReadOnlyMode;
         if (self.abort_not_undone != null) return error.AbortNotUndone;
         // No checkpoint can succeed any more, so the log would only grow
@@ -1067,6 +1072,9 @@ pub const GraphEngine = struct {
         self.derived_hydrated.store(true, .release);
     }
 
+    /// TEST-ONLY: the next index rebuild fails with the edge indexes emptied.
+    pub var test_fail_index_rebuild: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
+
     /// Phase A: ensure the deferred derived indexes (label_index /
     /// property_index chain / edge_index / edge_exist_index) are materialized
     /// before the caller touches any of them. Exactly-once under concurrent
@@ -1097,6 +1105,23 @@ pub const GraphEngine = struct {
         self.derived_hydrated.store(true, .release);
     }
 
+    /// The stores changed and the derived indexes could not be made to follow
+    /// (SONNY-8470): the next access rebuilds them. Until then nothing saves
+    /// what is in memory, and no checkpoint stamps the snapshots on disk as
+    /// current. The engine is otherwise idle.
+    pub fn discardDerivedIndexes(self: *GraphEngine) void {
+        self.derived_rebuild_required = true;
+        self.label_index_dirty = false;
+        self.property_index_dirty = false;
+        self.edge_index_dirty = false;
+        self.edge_exist_index_dirty = false;
+        self.prop_rev_index_dirty = false;
+        self.derived_snapshots_trusted = false;
+        self.derived_hydrated.store(false, .release);
+        // A checkpoint moves the epoch past the snapshots on disk.
+        self.markDirty();
+    }
+
     /// The body moved out of `open` step 7: run the counter-gated load-or-
     /// rebuild for the derived index set exactly once. Caller holds
     /// `derived_hydrate_mutex`.
@@ -1104,10 +1129,14 @@ pub const GraphEngine = struct {
         self.derived_materialize_runs += 1;
         // WAL-aware derived-index durability: the load gate returns one of three
         // outcomes. On any load error, fall back to a rebuild (safe).
-        const outcome = self.tryLoadDerivedIndexes() catch engine_index.LoadOutcome.rebuild;
+        const outcome = if (self.derived_rebuild_required)
+            engine_index.LoadOutcome.rebuild
+        else
+            self.tryLoadDerivedIndexes() catch engine_index.LoadOutcome.rebuild;
         switch (outcome) {
             .rebuild => {
                 try engine_index.rebuildDerivedIndexes(self);
+                self.derived_rebuild_required = false;
                 self.markDerivedIndexesDirty();
                 self.metrics.derived_index_rebuilds = 1;
             },
