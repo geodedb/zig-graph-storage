@@ -68,6 +68,8 @@ const Shared = struct {
     started: std.atomic.Value(u32),
     done: std.atomic.Value(u32), // workers that finished their loop
     n_threads: u32,
+    /// Pins the workers got. As long as it grows, the pool is not wedged.
+    progress: std.atomic.Value(u64) = .init(0),
     failure: std.atomic.Value(u32), // 0 = ok, nonzero = invariant/watchdog failure
 };
 
@@ -104,6 +106,7 @@ fn readerLoop(sh: *Shared, seed: u64) void {
         std.mem.doNotOptimizeAway(b);
         const idx = sh.pool.frameIndex(frame);
         sh.pool.unpin(idx, false);
+        _ = sh.progress.fetchAdd(1, .monotonic);
     }
     _ = sh.done.fetchAdd(1, .acq_rel);
 }
@@ -128,12 +131,13 @@ fn writerLoop(sh: *Shared, seed: u64) void {
         @memset(frame.dataSlice()[page_mod.PAGE_HEADER_SIZE..], @intCast(0x40 + (page & 0x1f)));
         const idx = sh.pool.frameIndex(frame);
         sh.pool.unpin(idx, true); // dirty
+        _ = sh.progress.fetchAdd(1, .monotonic);
     }
     _ = sh.done.fetchAdd(1, .acq_rel);
 }
 
-/// Watchdog: if the workers do not all finish within the deadline, the pool has
-/// wedged. The aliasing bug corrupts pin_count/loading bookkeeping, which on
+/// Watchdog: if no worker gets a page within the deadline, the pool has wedged.
+/// The aliasing bug corrupts pin_count/loading bookkeeping, which on
 /// pristine v0.2.5 leaves worker threads parked forever in
 /// `cond.waitUncancelable` (a leaked `loading` flag is never cleared / the wake
 /// is lost). Parked threads cannot observe a cooperative `stop` flag, and the
@@ -143,24 +147,26 @@ fn writerLoop(sh: *Shared, seed: u64) void {
 /// the HANG manifestation of the race into a deterministic RED failure that
 /// always exits (and can never wedge the whole test suite).
 ///
-/// The fixed code completes every worker well within the deadline, so the
-/// watchdog returns normally and the test passes (GREEN). The deadline is
-/// generous relative to the real workload (tens of ms) precisely so a timeout
-/// means "wedged", never "slow".
+/// The deadline is the time without a single pin by any worker. A busy host
+/// makes the workers slow, so the time for all of their work says nothing;
+/// a wedged pool stops them all.
 fn watchdogLoop(sh: *Shared, deadline_ms: u64) void {
     const step_ms: u64 = 50;
     var waited: u64 = 0;
+    var seen: u64 = 0;
     while (waited < deadline_ms) {
         if (sh.done.load(.acquire) >= sh.n_threads) return; // all finished cleanly
         std.Io.Threaded.global_single_threaded.io().sleep(
             std.Io.Duration.fromMilliseconds(step_ms),
             .awake,
         ) catch {};
-        waited += step_ms;
+        const now = sh.progress.load(.monotonic);
+        waited = if (now == seen) waited + step_ms else 0;
+        seen = now;
     }
     // Deadline exceeded: the pool is wedged (lost-wakeup from the aliasing bug).
     std.debug.print(
-        "\nEVICT-RACE WATCHDOG: pool wedged after {d}ms ({d}/{d} workers finished) " ++
+        "\nEVICT-RACE WATCHDOG: no page pinned for {d}ms ({d}/{d} workers finished) " ++
             "-- dirty-eviction aliasing race (lost wakeup). FAILING.\n",
         .{ deadline_ms, sh.done.load(.acquire), sh.n_threads },
     );
