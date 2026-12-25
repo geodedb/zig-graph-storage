@@ -476,7 +476,7 @@ pub const VerifyTool = struct {
 /// under $TMPDIR or /tmp, where without a key it put a plaintext copy of the
 /// log on another filesystem, with other permissions and retention. Inside
 /// the graph's directory it is as protected as the log itself.
-const WalScratch = struct {
+pub const WalScratch = struct {
     allocator: Allocator,
     path: []u8,
     dir: std.Io.Dir,
@@ -484,7 +484,7 @@ const WalScratch = struct {
     const files = [_][]const u8{ "graph.wal", "graph.wal.ckpt", "graph.uuid" };
     pub const prefix = ".verify-wal-";
 
-    fn create(allocator: Allocator, parent_path: []const u8, src: std.Io.Dir) !WalScratch {
+    pub fn create(allocator: Allocator, parent_path: []const u8, src: std.Io.Dir) !WalScratch {
         const io = std.Io.Threaded.global_single_threaded.io();
         var rnd: [8]u8 = undefined;
         io.random(&rnd);
@@ -525,7 +525,7 @@ const WalScratch = struct {
         return .{ .allocator = allocator, .path = path, .dir = dir };
     }
 
-    fn destroy(self: *WalScratch) void {
+    pub fn destroy(self: *WalScratch) void {
         const io = std.Io.Threaded.global_single_threaded.io();
         self.dir.close(io);
         std.Io.Dir.cwd().deleteTree(io, self.path) catch {};

@@ -35,6 +35,12 @@ const GRAPH_IDENTITY_FILE = "graph.uuid";
 const WAL_FILE = "graph.wal";
 
 const graph_dir_mod = @import("graph_dir.zig");
+const Manifest = @import("manifest.zig").Manifest;
+const WalScratch = @import("verify.zig").WalScratch;
+const wal_mod = @import("wal.zig");
+const WalManager = wal_mod.WalManager;
+const ReplayFailure = wal_mod.ReplayFailure;
+const WalRecord = @import("wal_record.zig").WalRecord;
 const operation_result_mod = @import("operation_result.zig");
 const GraphDir = graph_dir_mod.GraphDir;
 const GraphOperationSummary = operation_result_mod.GraphOperationSummary;
@@ -172,9 +178,18 @@ pub const Backup = struct {
     /// writes to the same path is not disturbed. The last rename wins. An
     /// interrupted call leaves its `.tmp` file, which can be deleted
     /// (SONNY-8470).
+    ///
+    /// The archive holds the store files, not the log. While the log holds
+    /// anything after the last checkpoint, the call returns
+    /// `error.CheckpointRequired` and writes nothing: open the graph, which
+    /// recovers it after a crash, call `checkpoint()` or `close()`, and try
+    /// again. If the log is encrypted, `encryption_key` must be the graph's
+    /// key (`error.EncryptionKeyRequired`, `error.EncryptionKeyMismatch`).
+    /// Nothing may write to the graph meanwhile.
     pub fn createBackup(self: *Backup, graph_dir: *const GraphDir, output_path: []const u8) !BackupResult {
         const io = std.Io.Threaded.global_single_threaded.io();
         const cwd = std.Io.Dir.cwd();
+        try self.requireCheckpoint(graph_dir, std.fs.path.dirname(output_path) orelse ".");
         var random: [8]u8 = undefined;
         io.random(&random);
         const tmp_path = try std.fmt.allocPrint(self.allocator, "{s}.{x}.tmp", .{ output_path, &random });
@@ -190,6 +205,53 @@ pub const Backup = struct {
         try cwd.rename(tmp_path, cwd, output_path, io);
         try graph_dir_mod.syncParent(output_path);
         return result;
+    }
+
+    /// `error.CheckpointRequired` if the log holds more than the manifest
+    /// covers. Reads a copy of the log, as `VerifyTool` does, in
+    /// `scratch_dir`: nothing in the graph's directory is touched.
+    fn requireCheckpoint(self: *Backup, graph_dir: *const GraphDir, scratch_dir: []const u8) !void {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        var dir = try std.Io.Dir.cwd().openDir(io, graph_dir.path, .{});
+        defer dir.close(io);
+        var head: [64]u8 = undefined;
+        const head_len = blk: {
+            const log = dir.openFile(io, "wal/" ++ WAL_FILE, .{}) catch |err| switch (err) {
+                error.FileNotFound => return,
+                else => return err,
+            };
+            defer log.close(io);
+            break :blk try log.readPositionalAll(io, &head, 0);
+        };
+        // What a checkpoint or a clean close leaves.
+        if (head_len == 0) return;
+        const encrypted = @import("wal").encryption.isEncrypted(head[0..head_len]);
+        if (encrypted and self.encryption_key == null) return error.EncryptionKeyRequired;
+
+        const path_a = try graph_dir.manifestPath(self.allocator, .a);
+        defer self.allocator.free(path_a);
+        const path_b = try graph_dir.manifestPath(self.allocator, .b);
+        defer self.allocator.free(path_b);
+        // The key may be the archive's alone. The open checks the manifest.
+        const manifest = try Manifest.readSelected(self.allocator, path_a, path_b, null);
+
+        var wal_dir = try dir.openDir(io, "wal", .{});
+        defer wal_dir.close(io);
+        var scratch = try WalScratch.create(self.allocator, scratch_dir, wal_dir);
+        defer scratch.destroy();
+        var log = try WalManager.init(self.allocator, scratch.dir, graph_dir.graph_uuid, 0, .{
+            .create_identity_if_missing = false,
+            .encryption_key = if (encrypted) self.encryption_key else null,
+        });
+        defer log.deinit();
+        var after = false;
+        var failure: ?ReplayFailure = null;
+        try log.forEachFromStrict(manifest.last_checkpoint_lsn + 1, self.allocator, &failure, &after, struct {
+            fn visit(found: *bool, _: *const WalRecord) !void {
+                found.* = true;
+            }
+        }.visit);
+        if (after) return error.CheckpointRequired;
     }
 
     fn writeArchive(self: *Backup, graph_dir: *const GraphDir, out_file: std.Io.File) !BackupResult {
@@ -217,6 +279,11 @@ pub const Backup = struct {
         for (OPTIONAL_BACKUP_FILES) |name| {
             try self.appendBackupEntryIfPresent(&entries, graph_dir.path, name);
         }
+
+        // An archive that a restore on this machine could not address.
+        var archive_size: u64 = 26 + 4 + HmacSha256.mac_length;
+        for (entries.items) |entry| archive_size += 2 + entry.name.len + 8 + entry.size;
+        if (std.math.cast(usize, archive_size) == null) return error.BackupTooLarge;
 
         // Write header: magic(4) + version(2) + uuid(16) + file_count(4)
         var header: [26]u8 = undefined;
@@ -295,7 +362,6 @@ pub const Backup = struct {
         defer file.close(std.Io.Threaded.global_single_threaded.io());
 
         const stat = try file.stat(std.Io.Threaded.global_single_threaded.io());
-        if (stat.size > MAX_BACKUP_FILE_SIZE) return error.BackupTooLarge;
         const archive_size = std.math.cast(usize, stat.size) orelse return error.BackupTooLarge;
 
         var header_buf: [26]u8 = undefined;
@@ -511,7 +577,6 @@ pub const Backup = struct {
         defer file.close(std.Io.Threaded.global_single_threaded.io());
 
         const stat = file.stat(std.Io.Threaded.global_single_threaded.io()) catch return false;
-        if (stat.size > MAX_BACKUP_FILE_SIZE) return false;
         const archive_size = std.math.cast(usize, stat.size) orelse return false;
 
         var header_buf: [26]u8 = undefined;
@@ -729,7 +794,8 @@ pub const Backup = struct {
     }
 };
 
-/// Maximum backup file size: 1 GiB (SEC-0007).
+/// Largest file `readFileAlloc` reads into memory: 1 GiB (SEC-0007). Backups,
+/// restores and validations stream and have no limit but the address space.
 pub const MAX_BACKUP_FILE_SIZE: u64 = 1 << 30;
 
 const ArchiveHeader = struct {

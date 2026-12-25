@@ -230,3 +230,55 @@ test "SONNY-8470: two backups to one path do not disturb each other or other fil
     bk.test_before_rename_hook = null;
     try testing.expect(try bk.validateBackup(out));
 }
+
+test "SONNY-8470: a restore reads an archive of any size" {
+    var p = try Paths.init();
+    defer p.deinit();
+    const archive = try p.sub(&.{"large.geob"});
+    {
+        const file = try cwd.createFile(io, archive, .{});
+        defer file.close(io);
+        // One entry whose name is refused, in a sparse file of 5 GiB.
+        try file.writePositionalAll(io, "GEOB" ++ [_]u8{ 1, 0 } ++ uuid ++ [_]u8{ 1, 0, 0, 0 } ++ [_]u8{ 2, 0 } ++ "..", 0);
+        try file.setLength(io, 5 << 30);
+    }
+    try testing.expectError(error.InvalidBackupFilename, restore(archive, try p.sub(&.{"target"})));
+    try testing.expectError(error.FileNotFound, cwd.access(io, try p.sub(&.{"target"}), .{}));
+}
+
+test "SONNY-8470: a backup is refused while the log holds what the store files lack" {
+    const graph_key: [32]u8 = @splat(7);
+    for ([_]?[32]u8{ null, graph_key }) |key| {
+        var p = try Paths.init();
+        defer p.deinit();
+        var cfg: GraphConfig = test_support.testConfig();
+        cfg.encryption_key = key;
+        const data = try p.sub(&.{"src"});
+        const out_dir = try p.sub(&.{"out"});
+        try cwd.createDirPath(io, out_dir);
+        const out = try p.sub(&.{ "out", "g.geob" });
+        const eng = try GraphEngine.create(alloc, data, uuid, cfg);
+        defer eng.close() catch {};
+        const dir = eng.graph_dir.path;
+        try eng.checkpoint();
+        const id = try addNode(eng);
+        const before = try treeHash(dir);
+        try testing.expectError(error.CheckpointRequired, backup(dir, out, key));
+        if (key != null) {
+            try testing.expectError(error.EncryptionKeyRequired, backup(dir, out, null));
+            try testing.expectError(error.EncryptionKeyMismatch, backup(dir, out, @splat(8)));
+        }
+        try testing.expectEqual(before, try treeHash(dir));
+        try testing.expectEqual(@as(usize, 0), try count(out_dir));
+
+        try eng.checkpoint();
+        try backup(dir, out, key);
+        // Nothing but an aborted transaction is no reason to refuse it for ever.
+        const txn = try eng.beginTxn();
+        try eng.putNodeTxn(id, test_support.emptyNode(2), txn);
+        try eng.abortTxn(txn);
+        try eng.checkpoint();
+        try backup(dir, out, key);
+        try testing.expectEqual(@as(usize, 1), try count(out_dir));
+    }
+}

@@ -293,6 +293,17 @@ files, label dictionary, and index catalog (`docs/format-spec.md`, section 6.5).
 When an encryption key is provided,
 the backup uses version 2 with an HMAC-SHA256 integrity tag.
 
+The archive holds the store files, not the log. Call `checkpoint()` or
+`close()` first, and let nothing write to the graph while the backup runs. If
+the log holds anything after the last checkpoint, `createBackup` returns
+`CheckpointRequired` and writes nothing: open the graph, which recovers it after
+a crash, then checkpoint and try again. A deferred checkpoint, with a
+transaction open, does not count. To check this the log is copied to a hidden
+directory beside the archive for a moment (`.verify-wal-<random>`; one that an
+interrupted backup left can be deleted). If the log is encrypted and not empty,
+the backup needs the graph's key (`EncryptionKeyRequired`,
+`EncryptionKeyMismatch`).
+
 The archive is written to `<path>.<random>.tmp` and renamed when it is complete
 and durable. An interrupted backup leaves that file, which can be deleted when
 no backup to this path is running.
@@ -344,9 +355,6 @@ try engine.checkpoint();
 
 For a sharded graph, do this for each shard. Calling it on a graph that is
 complete changes nothing.
-
-**Important:** Always checkpoint before creating a backup to ensure the backup
-reflects the latest committed state.
 
 ---
 
