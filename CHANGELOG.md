@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.34] - 2026-12-30
+
+### Changed
+
+- Use WAL v0.1.31 for bounded reads during checkpoint compaction.
+  This keeps the Geode storage modules on one revision (SONNY-738).
+
 ## [0.4.33] - 2026-12-21
 
 ### Changed
@@ -931,7 +938,8 @@ build concurrent structures on top of the engine.
 - Migration tooling
 - Backup/restore primitives
 
-[Unreleased]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.28...HEAD
+[Unreleased]: https://gitlab.devnw.com/zig/graph-storage/-/compare/v0.4.34...HEAD
+[0.4.34]: https://gitlab.devnw.com/zig/graph-storage/-/compare/v0.4.33...v0.4.34
 [0.4.28]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.27...v0.4.28
 [0.4.27]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.26...v0.4.27
 [0.4.26]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.25...v0.4.26

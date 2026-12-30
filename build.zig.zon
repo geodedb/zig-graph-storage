@@ -1,22 +1,18 @@
 .{
     .name = .graph_storage,
-    .version = "0.4.33",
+    .version = "0.4.34",
     .fingerprint = 0x713d4f134b894cf5,
     .minimum_zig_version = "0.15.1",
     .dependencies = .{
         .wal = .{
-            // The content hash + commit SHA are the authoritative pin. The
-            // human-readable `ref` tag (v0.1.5) may trail the version declared
-            // by the upstream build.zig.zon at that commit (wal-0.1.4); the
-            // label mismatch originates upstream and is expected.
             // v0.1.24 (SONNY-6620/6622): init and compact refuse, and leave
             // untouched, a log they cannot decode (WalEncryptionMismatch,
             // WalAuthFailed, WalCorrupted) instead of truncating it; only a
             // genuine torn tail is truncated. Moves thread_pool to v0.2.11.
             // v0.1.25: truncateAfter fails closed the same way (graph-storage
             // does not call it). Same thread_pool v0.2.11.
-            .url = "git+https://gitlab.devnw.com/zig/wal.git?ref=v0.1.29#a32a1b0499487b100626757362a0d5bbadfea0fb",
-            .hash = "wal-0.1.29-EqPqpqU_CADg34oM95LZCZoofx-a4BG9gKmF-C2P0Wo9",
+            .url = "git+https://gitlab.devnw.com/zig/wal.git?ref=v0.1.31#4c91a0a111552a82918d5fb7c9e803a126a17a76",
+            .hash = "wal-0.1.31-EqPqplhoCAC_XdHdg-pjxBJhBigY0mHRLBy3AGbC9VTG",
         },
         .uuid = .{
             .url = "git+https://gitlab.devnw.com/zig/uuid.git?ref=v0.1.12#b60c9e509c0bb9825032551ecd53523c06139f6f",
