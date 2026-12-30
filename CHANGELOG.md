@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Use WAL v0.1.31 for bounded reads during checkpoint compaction.
   This keeps the Geode storage modules on one revision (SONNY-738).
+  [Review the release changes](https://gitlab.devnw.com/zig/graph-storage/-/merge_requests/4).
 
 ## [0.4.33] - 2026-12-21
 
