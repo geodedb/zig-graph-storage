@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a crash the property indexes (`createPropertyIndex`) are rebuilt when they lack writes that recovery replayed. `propidx.stamp` names the checkpoint they belong to. Earlier versions ignore it and load the indexes as they are; what they saved is rebuilt by the next open with this version. Within a session a lookup still shows the last checkpoint (SONNY-8470).
 - When `ordered_propidx.snap` cannot be used, the open says so in the log and to `GraphConfig.log_fn`: the ordered indexes have to be created again (SONNY-8470).
 - A restore into a directory that holds a log returns `RestoreTargetHasLog` and changes nothing. An open checks in every case that the log continues the state of the store files and returns `DataCorruption` otherwise; before, it did so only with a damaged manifest (SONNY-8470).
+## [0.4.34] - 2026-12-30
+
+### Changed
+
+- Use WAL v0.1.31 for bounded reads during checkpoint compaction.
+  This keeps the Geode storage modules on one revision (SONNY-738).
+  [Review the release changes](https://gitlab.devnw.com/zig/graph-storage/-/merge_requests/4).
 
 ## [0.4.33] - 2026-12-21
 
@@ -951,7 +958,8 @@ build concurrent structures on top of the engine.
 - Migration tooling
 - Backup/restore primitives
 
-[Unreleased]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.28...HEAD
+[Unreleased]: https://gitlab.devnw.com/zig/graph-storage/-/compare/v0.4.34...HEAD
+[0.4.34]: https://gitlab.devnw.com/zig/graph-storage/-/compare/v0.4.33...v0.4.34
 [0.4.28]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.27...v0.4.28
 [0.4.27]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.26...v0.4.27
 [0.4.26]: https://gitlab.com/devnw/zig/graph-storage/-/compare/v0.4.25...v0.4.26
